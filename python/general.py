@@ -13,9 +13,11 @@ def read_config():
 	if os.path.exists(conf):
 		with open(conf) as f:
 			for line in f:
-				key = line.split('=')[0]
-				val = line.split('=')[1]
-				pvar.arrconf[key] = val
+				line = line.strip()
+				if not line or line.startswith("#") or "=" not in line:
+					continue
+				key, val = line.split("=", 1)
+				pvar.arrconf[key.strip()] = val.strip()
 
 def show_config(): # TODO
 	data = pvar.arrconf
@@ -70,13 +72,13 @@ def setup_opencv():
 	if usropt == "s": # Server install
 		if check_file("/etc/exports", "/usr/local") == "NOTEXT": # Server installed, add export
 			with open("/etc/exports","a") as f:
-				f.write("/usr/local 192.168.0.0/24(rw,sync,no_subtree_check,no_root_squash)")
+				f.write("/usr/local " + pvar.arrconf["subnet"] + "(rw,sync,no_subtree_check,no_root_squash)\n")
 		os.system("apt-get -y install " + strdep)
 		os.system("git clone https://github.com/opencv/opencv.git")
 		os.system("git clone https://github.com/opencv/opencv_contrib.git")
 		os.mkdir("opencv/build")
 		os.chdir("opencv/build")
-		os.system("cmake -D CMAKE_BUILD_TYPE=RELEASE -D CMAKE_INSTALL_PREFIX=/usr/local -D OPENCV_EXTRA_MODULES_PATH=/home/multipi/opencv_contrib/modules -D ENABLE_NEON=ON -D WITH_OPENMP=ON -D WITH_OPENCL=OFF -D BUILD_TIFF=ON -D WITH_FFMPEG=ON -D WITH_TBB=ON -D BUILD_TBB=ON -D WITH_GSTREAMER=ON -D BUILD_TESTS=OFF -D WITH_EIGEN=OFF -D WITH_V4L=ON -D WITH_LIBV4L=ON -D WITH_VTK=OFF -D WITH_QT=OFF -D WITH_PROTOBUF=ON -D OPENCV_ENABLE_NONFREE=ON -D INSTALL_C_EXAMPLES=OFF -D INSTALL_PYTHON_EXAMPLES=OFF -D PYTHON3_PACKAGES_PATH=/usr/local/lib/python3.13/dist-packages -D OPENCV_GENERATE_PKGCONFIG=ON -D BUILD_EXAMPLES=OFF ..")
+		os.system("cmake -D CMAKE_BUILD_TYPE=RELEASE -D CMAKE_INSTALL_PREFIX=/usr/local -D OPENCV_EXTRA_MODULES_PATH=" + pvar.usrpath + "/opencv_contrib/modules -D ENABLE_NEON=ON -D WITH_OPENMP=ON -D WITH_OPENCL=OFF -D BUILD_TIFF=ON -D WITH_FFMPEG=ON -D WITH_TBB=ON -D BUILD_TBB=ON -D WITH_GSTREAMER=ON -D BUILD_TESTS=OFF -D WITH_EIGEN=OFF -D WITH_V4L=ON -D WITH_LIBV4L=ON -D WITH_VTK=OFF -D WITH_QT=OFF -D WITH_PROTOBUF=ON -D OPENCV_ENABLE_NONFREE=ON -D INSTALL_C_EXAMPLES=OFF -D INSTALL_PYTHON_EXAMPLES=OFF -D PYTHON3_PACKAGES_PATH=/usr/local/lib/python3.13/dist-packages -D OPENCV_GENERATE_PKGCONFIG=ON -D BUILD_EXAMPLES=OFF ..")
 		os.system("make -j4 all")
 		os.system("make install")
 		os.system("ldconfig")
@@ -84,10 +86,9 @@ def setup_opencv():
 		os.system("rm -rf opencv*")
 		input("OpenCV server install done - press enter to continue")
 	elif usropt == "c": # Client install
-		check_file("/etc/fstab", "/usr/local")
 		if check_file("/etc/fstab", "/usr/local") == "NOTEXT":
 			with open("/etc/fstab","a+") as f:
-				f.write("pinode-1:/usr/local /usr/local    nfs4 rw,relatime,rsize=32768,wsize=32768,namlen=255,hard,proto=tcp,timeo=600,retrans=2,sec=sys,local_lock=none 0 0")
+				f.write("pinode-1:/usr/local /usr/local    nfs4 rw,relatime,rsize=32768,wsize=32768,namlen=255,hard,proto=tcp,timeo=600,retrans=2,sec=sys,local_lock=none 0 0\n")
 		#os.system("apt-get -y install " + strdep)
 		#os.system("ldconfig")
 		input("OpenCV client install done - press enter to continue")
