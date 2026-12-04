@@ -7,6 +7,7 @@ usrname = os.getlogin() # Gives user with/without sudo
 usrid = getpwnam(usrname).pw_uid
 usrpath = f"/home/{usrname}"
 arrconf = {}
+defimgdir = "/data/current/sdm/images" # Override with imgdirectory= in custom.conf
 
 # Menus
 mnuMainFull = [
@@ -53,7 +54,7 @@ mnuSDMFull=[
 "Setup - SDM menu#",
 "Install - Server#psdm.install_sdm_server()",
 "Install - Client#psdm.install_sdm_client()",
-"Update latest images#psdm.download_latest_os_images(imgdir, usrname)",
+"Update latest images#psdm.download_latest_os_images()",
 "Create image#psdm.create_image()",
 "Modify image#psdm.modify_image()",
 "Burn image#psdm.burn_image()",
