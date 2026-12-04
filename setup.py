@@ -12,9 +12,11 @@ def read_config():
 	if os.path.exists(conf):
 		with open(conf) as f:
 			for line in f:
-				key = line.split('=')[0]
-				val = line.split('=')[1]
-				arrconf[key] = val
+				line = line.strip()
+				if not line or line.startswith("#") or "=" not in line:
+					continue
+				key, val = line.split("=", 1)
+				arrconf[key.strip()] = val.strip()
 
 def set_default_shell():
 	os.system("dpkg-divert --remove --no-rename /usr/share/man/man1/sh.1.gz")
@@ -40,8 +42,8 @@ def update_system():
 	input("System update done, press enter to continue")
 
 def setup_slurm_dirs():
-	os.makedirs("/var/spool/slurm")
-	os.makedirs("/var/log/slurm")
+	os.makedirs("/var/spool/slurm", exist_ok=True)
+	os.makedirs("/var/log/slurm", exist_ok=True)
 	os.system("chown -R slurm:slurm /var/spool/slurm")
 	os.system("chown -R slurm:slurm /var/log/slurm")
 	input("Slurm directories created, press enter to continue")
@@ -64,7 +66,7 @@ def setup_firewall():
 def setup_git():
 	strdir = arrconf["gitlocaldir"] + "/" +  arrconf["gitrepo"].strip()
 	gitdir = "".join(strdir.splitlines())
-	os.makedirs(gitdir)
+	os.makedirs(gitdir, exist_ok=True)
 	strurl = "https://github.com/" +  arrconf["gituser"] + "/" +  arrconf["gitrepo"] + ".git".strip()
 	giturl = "".join(strurl.splitlines())
 	cmd = "git clone " + giturl + " " + gitdir
