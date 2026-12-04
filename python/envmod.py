@@ -13,7 +13,7 @@ def install_modules_server():
 	os.chdir(pvar.usrpath)
 	# Modules initialization
 	with open('.bashrc', 'a') as f:
-		f.write(". /usr/local/init/bash")
+		f.write(". /usr/local/init/bash\n")
 	os.system("rm -rf modules*")
 	input("Environment Modules server install done, press enter to continue")
 
@@ -22,5 +22,5 @@ def install_modules_client():
 	os.chdir(pvar.usrpath)
 	os.system("apt-get -y install tcl")
 	with open('.bashrc', 'a') as f:
-		f.write(". /usr/local/init/bash")
+		f.write(". /usr/local/init/bash\n")
 	input("Environment Modules client install done, press enter to continue")
