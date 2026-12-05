@@ -19,7 +19,7 @@ LLHTTP_VER = "9.5.0"     # Replaces the archived nodejs/http-parser (Slurm needs
 JSONC_TAG = "json-c-0.19-20260627"
 
 PREFIX = "/usr/local" # Shared over NFS
-OLD_SLURM_CONF_DIR = f"{PREFIX}/etc/slurm" # Previous location, moved from on install
+SLURM_CONF_DIR = f"{PREFIX}/etc/slurm"
 MUNGE_SHARED_KEY = f"{PREFIX}/etc/munge.key"
 MUNGE_KEY = "/etc/munge/munge.key"
 SLURM_FILES = ["slurm.conf", "cgroup.conf"]
@@ -38,10 +38,6 @@ def run(cmd, cwd=None):
 def run_all(cmds, cwd=None):
 	"""Run commands in order, stop at the first failure."""
 	return all(run(c, cwd) for c in cmds)
-
-def slurm_conf_dir():
-	"""Live Slurm config: local, shared over NFS, not in git. Built into Slurm as --sysconfdir."""
-	return pvar.arrconf.get("defdatadir", "/data/current") + "/config/slurm"
 
 def repo_config_dir():
 	"""Slurm config files kept in this repo (on the NFS share): <gitlocaldir>/<gitrepo>/slurm"""
@@ -142,38 +138,26 @@ def install_server_plugins():
 # Slurm
 #-------
 def copy_slurm_config():
-	"""First install only: copy the repo templates to the shared config folder.
-	The live config in slurm_conf_dir() is local (not in git) and is never overwritten."""
 	src = repo_config_dir()
-	confdir = slurm_conf_dir()
-	os.makedirs(confdir, exist_ok=True)
+	missing = [f for f in SLURM_FILES if not (src / f).is_file()]
+	if missing:
+		print(f"Missing from {src}: {', '.join(missing)}")
+		return False
+	os.makedirs(SLURM_CONF_DIR, exist_ok=True)
 	for f in SLURM_FILES:
-		dest = Path(confdir) / f
-		old = Path(OLD_SLURM_CONF_DIR) / f
-		if dest.exists():
-			print(f"Keeping local {dest}")
-		elif old.is_file(): # Keep edits made in the previous location
-			shutil.copyfile(old, dest)
-			print(f"Copied existing {old} to {dest}")
-		elif (src / f).is_file():
-			shutil.copyfile(src / f, dest)
-			print(f"Created {dest} from template - edit it for your cluster")
-		else:
-			print(f"{dest} missing and no template in {src}")
-			return False
-	run(["chown", "-R", "slurm:slurm", confdir])
+		shutil.copyfile(src / f, Path(SLURM_CONF_DIR) / f)
+	run(["chown", "-R", "slurm:slurm", SLURM_CONF_DIR])
 	return True
 
 def service_active(service):
 	return subprocess.run(["systemctl", "is-active", "--quiet", service]).returncode == 0
 
 def update_slurm_config():
-	"""Apply changes made to the local config in slurm_conf_dir() (shared over NFS, not in git)."""
-	conf = Path(slurm_conf_dir()) / "slurm.conf"
-	if not conf.is_file():
-		input(f"{conf} not found - run Install - Slurm - Server first, press enter to continue")
+	"""Copy slurm.conf + cgroup.conf from the repo to the shared config folder and apply them."""
+	if not copy_slurm_config():
+		done(False, "Slurm config update")
 		return
-	print(f"Applying {conf} (edit it with: sudo nano {conf})")
+	print(f"Copied {', '.join(SLURM_FILES)} from {repo_config_dir()} to {SLURM_CONF_DIR}")
 	if confirm("Did you add or remove nodes? (needs a restart instead of a reconfigure)"):
 		ok = True
 		for service in ("slurmctld", "slurmd"):
@@ -188,7 +172,7 @@ def build_slurm():
 	return build_tarball("slurm",
 		f"https://download.schedmd.com/slurm/slurm-{SLURM_VER}.tar.bz2",
 		f"slurm-{SLURM_VER}",
-		["./configure", f"--prefix={PREFIX}", f"--sysconfdir={slurm_conf_dir()}", f"--with-hwloc={PREFIX}",
+		["./configure", f"--prefix={PREFIX}", f"--sysconfdir={SLURM_CONF_DIR}", f"--with-hwloc={PREFIX}",
 			f"--with-pmix={PREFIX}", "--with-munge=/usr", "--enable-pam", f"--with-json={PREFIX}",
 			f"--with-llhttp-parser={PREFIX}", "--enable-load-env-no-login", "--enable-cgroupv2",
 			"--with-systemdsystemunitdir=/lib/systemd/system"],
@@ -204,9 +188,7 @@ def setup_slurm_service(service, logs):
 	for log in logs:
 		Path("/var/log/slurm", log).touch()
 	Path("/etc/default", service).touch()
-	# Unit template names the default config folder; use the real one
-	text = unit.read_text().replace("/usr/local/etc/slurm", slurm_conf_dir())
-	Path(f"/lib/systemd/system/{service}.service").write_text(text)
+	shutil.copyfile(unit, f"/lib/systemd/system/{service}.service")
 	ok = run_all([["systemctl", "daemon-reload"], ["systemctl", "enable", service]])
 	if ok and confirm(f"Start {service} now?"):
 		ok = run(["systemctl", "restart", service])

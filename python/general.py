@@ -29,22 +29,24 @@ def show_config(): # TODO
 	print(pvar.arrconf['gitrepo']) # Works
 
 def set_owner(path, user):
-	"""Give path itself and everything in it to the normal user (git refuses repos owned by someone else)."""
 	id = pvar.usrid
-	os.lchown(path, id, id)
 	for root, dirs, files in os.walk(path):
-		for name in dirs + files:
-			os.lchown(os.path.join(root, name), id, id)
+		# set perms on sub-directories  
+		for momo in dirs:
+			os.chown(os.path.join(root, momo), id, id)
+		# set perms on files
+		for momo in files:
+			os.chown(os.path.join(root, momo), id, id)
 
 def update_setup():
 	strdir = pvar.arrconf["gitlocaldir"] + "/" +  pvar.arrconf["gitrepo"].strip()
 	gitdir = "".join(strdir.splitlines())
 	strurl = "https://github.com/" +  pvar.arrconf["gituser"] + "/" +  pvar.arrconf["gitrepo"] + ".git".strip()
 	giturl = "".join(strurl.splitlines())
-	safe = f"git -c safe.directory={gitdir} " # Repo is owned by the normal user, menu runs as root
+	cmd = "git pull " + giturl
 	os.chdir(gitdir)
-	os.system(safe + "stash")
-	os.system(safe + "pull " + giturl)
+	os.system("git stash")
+	os.system(cmd)
 	set_owner(gitdir, pvar.usrid)
 	input("Setup update done, press enter to continue")
 

@@ -81,4 +81,3 @@ You can then use bash aliases
 -   - Install Client
 - OpenCV
 -   - Install Client
-

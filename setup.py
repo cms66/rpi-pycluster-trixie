@@ -71,7 +71,6 @@ def setup_git():
 	giturl = "".join(strurl.splitlines())
 	cmd = "git clone " + giturl + " " + gitdir
 	os.system(cmd)
-	os.system(f"chown -R {usrname}:{usrname} {gitdir}") # git refuses repos owned by another user
 	input("Git setup done, press enter to continue")
 
 def update_bashrc():
