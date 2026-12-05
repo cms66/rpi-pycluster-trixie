@@ -81,3 +81,11 @@ You can then use bash aliases
 -   - Install Client
 - OpenCV
 -   - Install Client
+
+## Uploading local changes
+Update setup uploads changes made in the local copy of the repo before downloading.
+GitHub needs a sign-in for uploads, even for a public repo. Update setup uses the normal
+user's own git sign-in, set up once, for example:
+  git config --global credential.helper store   (then the first push asks for username + token and saves them)
+or an SSH key added to GitHub with the repo's remote set to git@github.com:<user>/<repo>.git.
+Optionally, gitpat=<token> in custom.conf is used instead.
