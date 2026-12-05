@@ -1,0 +1,266 @@
+# Cluster functions - Munge, Slurm, OpenMPI and the libraries they need
+# Builds install to /usr/local, which is shared to the nodes over NFS,
+# so the server builds once and clients only need their local services set up.
+
+import os
+import glob
+import shutil
+import subprocess
+import sysconfig
+from pathlib import Path
+import python.variables as pvar
+
+# Versions - update here (checked December 2026)
+SLURM_VER = "26.11.0"
+OPENMPI_VER = "5.0.11"   # Current stable series (6.0 is still a release candidate)
+HWLOC_VER = "2.16.0"
+PMIX_VER = "5.0.11"      # Keep on 5.0.x: OpenMPI 5.0 does not support PMIx 6, and Slurm + OpenMPI must share one PMIx
+LLHTTP_VER = "9.5.0"     # Replaces the archived nodejs/http-parser (Slurm needs llhttp >= 9)
+JSONC_TAG = "json-c-0.19-20260627"
+
+PREFIX = "/usr/local" # Shared over NFS
+SLURM_CONF_DIR = f"{PREFIX}/etc/slurm"
+MUNGE_SHARED_KEY = f"{PREFIX}/etc/munge.key"
+MUNGE_KEY = "/etc/munge/munge.key"
+SLURM_FILES = ["slurm.conf", "cgroup.conf"]
+
+#--------
+# Helpers
+#--------
+def confirm(prompt):
+	return input(f"{prompt} (Y/N): ").strip().lower() == "y"
+
+def run(cmd, cwd=None):
+	"""Run a command (list), return True if it succeeded."""
+	print("> " + " ".join(cmd))
+	return subprocess.run(cmd, cwd=cwd).returncode == 0
+
+def run_all(cmds, cwd=None):
+	"""Run commands in order, stop at the first failure."""
+	return all(run(c, cwd) for c in cmds)
+
+def repo_config_dir():
+	"""Slurm config files kept in this repo (on the NFS share): <gitlocaldir>/<gitrepo>/slurm"""
+	return Path(pvar.arrconf["gitlocaldir"]) / pvar.arrconf["gitrepo"] / "slurm"
+
+def allow_cluster_firewall():
+	"""Slurm, srun and OpenMPI use fixed and random ports, so allow all traffic from the cluster subnet."""
+	run(["ufw", "allow", "from", pvar.arrconf["subnet"]])
+
+def build_tarball(name, url, srcdir, configure, make_targets=(["make", "-j4"], ["make", "install"])):
+	"""Download url, build in the user's home folder, install, clean up. Return True on success."""
+	work = Path(pvar.usrpath) / f"build-{name}"
+	shutil.rmtree(work, ignore_errors=True)
+	work.mkdir()
+	tarball = work / url.rsplit("/", 1)[-1]
+	ok = run(["wget", "-O", str(tarball), url]) and run(["tar", "-xf", str(tarball)], cwd=work)
+	src = work / srcdir
+	ok = ok and run_all([configure] + list(make_targets) + [["ldconfig"]], cwd=src)
+	shutil.rmtree(work, ignore_errors=True)
+	return ok
+
+def build_git(name, url, tag, cmds):
+	"""Clone a release tag, build in the user's home folder, install, clean up. Return True on success."""
+	work = Path(pvar.usrpath) / f"build-{name}"
+	shutil.rmtree(work, ignore_errors=True)
+	ok = run(["git", "clone", "--depth", "1", "--branch", tag, url, str(work)]) and run_all(cmds + [["ldconfig"]], cwd=work)
+	shutil.rmtree(work, ignore_errors=True)
+	return ok
+
+def done(ok, what):
+	input(f"{what} {'done' if ok else 'FAILED, see messages above'}, press enter to continue")
+	return ok
+
+#-------
+# Munge
+#-------
+def setup_munge_server():
+	if os.path.exists(MUNGE_SHARED_KEY) and not confirm("Munge key already exists. Create a new one? (all clients must then run Munge - Client again)"):
+		return
+	ok = run(["sudo", "-u", "munge", "/usr/sbin/mungekey", "-c", "-b", "1024", "-f", "-v"])
+	if ok:
+		os.makedirs(os.path.dirname(MUNGE_SHARED_KEY), exist_ok=True)
+		shutil.copyfile(MUNGE_KEY, MUNGE_SHARED_KEY) # Share key with the nodes
+		os.chmod(MUNGE_SHARED_KEY, 0o600)
+		ok = run(["systemctl", "restart", "munge"])
+	done(ok, "Munge server setup")
+
+def setup_munge_client():
+	if not os.path.exists(MUNGE_SHARED_KEY):
+		input(f"{MUNGE_SHARED_KEY} not found - run Munge - Server on the server and check {PREFIX} is NFS mounted, press enter to continue")
+		return
+	shutil.copyfile(MUNGE_SHARED_KEY, MUNGE_KEY)
+	shutil.chown(MUNGE_KEY, user="munge", group="munge")
+	os.chmod(MUNGE_KEY, 0o400)
+	done(run(["systemctl", "restart", "munge"]), "Munge client setup")
+
+#-----------------------
+# Dependencies + plugins
+#-----------------------
+def install_cluster_deps():
+	# libdbus-1-dev + linux-libc-dev (bpf.h) are needed for cgroup v2, zlib for PMIx
+	ok = run(["apt-get", "-y", "install", "libmunge-dev", "libpam-dev", "libreadline-dev", "libmariadb-dev",
+		"libevent-dev", "libdbus-1-dev", "linux-libc-dev", "libglib2.0-dev", "zlib1g-dev", "wget"])
+	done(ok, "Cluster dependencies")
+
+def install_hwloc():
+	major_minor = HWLOC_VER.rsplit(".", 1)[0]
+	return build_tarball("hwloc",
+		f"https://download.open-mpi.org/release/hwloc/v{major_minor}/hwloc-{HWLOC_VER}.tar.gz",
+		f"hwloc-{HWLOC_VER}", ["./configure", f"--prefix={PREFIX}"])
+
+def install_pmix():
+	return build_tarball("pmix",
+		f"https://github.com/openpmix/openpmix/releases/download/v{PMIX_VER}/pmix-{PMIX_VER}.tar.gz",
+		f"pmix-{PMIX_VER}", ["./configure", f"--prefix={PREFIX}", f"--with-hwloc={PREFIX}"])
+
+def install_json():
+	return build_git("json-c", "https://github.com/json-c/json-c.git", JSONC_TAG, [
+		["cmake", "-S", ".", "-B", "build", f"-DCMAKE_INSTALL_PREFIX={PREFIX}", "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=OFF"],
+		["make", "-C", "build", "-j4"],
+		["make", "-C", "build", "install"]])
+
+def install_llhttp():
+	return build_git("llhttp", "https://github.com/nodejs/llhttp.git", f"release/v{LLHTTP_VER}", [
+		["cmake", "-S", ".", "-B", "build", f"-DCMAKE_INSTALL_PREFIX={PREFIX}", "-DCMAKE_BUILD_TYPE=Release"],
+		["make", "-C", "build", "-j4"],
+		["make", "-C", "build", "install"]])
+
+def install_server_plugins():
+	for name, step in (("hwloc", install_hwloc), ("pmix", install_pmix), ("json-c", install_json), ("llhttp", install_llhttp)):
+		print(f"--- Building {name}")
+		if not step():
+			done(False, f"{name} build")
+			return
+	done(True, "Server plugins (hwloc, pmix, json-c, llhttp)")
+
+#-------
+# Slurm
+#-------
+def copy_slurm_config():
+	src = repo_config_dir()
+	missing = [f for f in SLURM_FILES if not (src / f).is_file()]
+	if missing:
+		print(f"Missing from {src}: {', '.join(missing)}")
+		return False
+	os.makedirs(SLURM_CONF_DIR, exist_ok=True)
+	for f in SLURM_FILES:
+		shutil.copyfile(src / f, Path(SLURM_CONF_DIR) / f)
+	run(["chown", "-R", "slurm:slurm", SLURM_CONF_DIR])
+	return True
+
+def build_slurm():
+	return build_tarball("slurm",
+		f"https://download.schedmd.com/slurm/slurm-{SLURM_VER}.tar.bz2",
+		f"slurm-{SLURM_VER}",
+		["./configure", f"--prefix={PREFIX}", f"--sysconfdir={SLURM_CONF_DIR}", f"--with-hwloc={PREFIX}",
+			f"--with-pmix={PREFIX}", "--with-munge=/usr", "--enable-pam", f"--with-json={PREFIX}",
+			f"--with-llhttp-parser={PREFIX}", "--enable-load-env-no-login", "--enable-cgroupv2",
+			"--with-systemdsystemunitdir=/lib/systemd/system"],
+		(["make", "-j4"], ["make", "contrib"], ["make", "install"]))
+
+def setup_slurm_service(service, logs):
+	"""Install a slurm systemd unit from the repo, enable it and optionally start it."""
+	unit = repo_config_dir() / f"{service}.service"
+	if not unit.is_file():
+		print(f"{unit} not found")
+		return False
+	os.makedirs("/var/log/slurm", exist_ok=True)
+	for log in logs:
+		Path("/var/log/slurm", log).touch()
+	Path("/etc/default", service).touch()
+	shutil.copyfile(unit, f"/lib/systemd/system/{service}.service")
+	ok = run_all([["systemctl", "daemon-reload"], ["systemctl", "enable", service]])
+	if ok and confirm(f"Start {service} now?"):
+		ok = run(["systemctl", "restart", service])
+		run(["systemctl", "--no-pager", "status", service])
+	return ok
+
+def setup_slurm_dirs():
+	# Separate state folders for slurmctld and slurmd (match slurm.conf)
+	for d in ("/var/spool/slurm/ctld", "/var/spool/slurm/d", "/var/log/slurm"):
+		os.makedirs(d, exist_ok=True)
+	run(["chown", "-R", "slurm:slurm", "/var/log/slurm", "/var/spool/slurm"])
+	os.chmod("/var/spool/slurm", 0o755)
+
+def check_cgroup_v2():
+	"""Slurm is built for cgroup v2 only. Return True if this node is on pure cgroup v2 with the memory controller."""
+	try:
+		controllers = open("/sys/fs/cgroup/cgroup.controllers").read().split()
+	except OSError:
+		input("This node is not running cgroup v2 - check cmdline.txt (see setup.py) and reboot, press enter to continue")
+		return False
+	missing = [c for c in ("cpu", "cpuset", "memory") if c not in controllers]
+	if missing:
+		input(f"cgroup v2 controllers missing: {', '.join(missing)} - check cmdline.txt has cgroup_enable=memory cgroup_memory=1 and reboot, press enter to continue")
+		return False
+	return True
+
+def install_slurm_server():
+	if not check_cgroup_v2():
+		return
+	if not copy_slurm_config():
+		done(False, "Slurm config copy")
+		return
+	if not build_slurm():
+		done(False, "Slurm build")
+		return
+	setup_slurm_dirs()
+	ok = True
+	if confirm("Setup as Head node?"):
+		ok = setup_slurm_service("slurmctld", ["slurmctld.log", "slurm_jobacct.log"]) and ok
+	if confirm("Setup as Compute node?"): # Head node can also run jobs
+		ok = setup_slurm_service("slurmd", ["slurmd.log"]) and ok
+	setup_slurm_dirs() # Ownership of any new log files
+	allow_cluster_firewall()
+	done(ok, "Slurm server install")
+
+def install_slurm_client():
+	if not os.path.exists(f"{PREFIX}/sbin/slurmd"):
+		input(f"{PREFIX}/sbin/slurmd not found - install Slurm on the server and check {PREFIX} is NFS mounted, press enter to continue")
+		return
+	if not check_cgroup_v2():
+		return
+	run(["ldconfig"]) # Pick up shared libraries from NFS
+	setup_slurm_dirs()
+	ok = setup_slurm_service("slurmd", ["slurmd.log"])
+	setup_slurm_dirs()
+	allow_cluster_firewall()
+	done(ok, "Slurm client install")
+
+#---------
+# OpenMPI
+#---------
+def install_openmpi_server():
+	major_minor = OPENMPI_VER.rsplit(".", 1)[0]
+	ok = build_tarball("openmpi",
+		f"https://download.open-mpi.org/release/open-mpi/v{major_minor}/openmpi-{OPENMPI_VER}.tar.gz",
+		f"openmpi-{OPENMPI_VER}",
+		["./configure", f"--prefix={PREFIX}", "--with-slurm", f"--with-hwloc={PREFIX}", f"--with-pmix={PREFIX}"])
+	if ok:
+		run([f"{PREFIX}/bin/mpirun", "--version"])
+	done(ok, "OpenMPI server install")
+
+def install_mpi4py_server():
+	venv = Path(pvar.usrpath) / ".venv"
+	if not (venv / "bin" / "pip").exists():
+		input(f"Python virtual environment {venv} not found, press enter to continue")
+		return
+	# Install as the user so the venv stays owned by them
+	if not run(["sudo", "-u", pvar.usrname, "env", f"PATH={PREFIX}/bin:/usr/bin:/bin", str(venv / "bin" / "pip"), "install", "mpi4py"]):
+		done(False, "mpi4py install")
+		return
+	# Make available to all nodes via the shared /usr/local
+	pyver = sysconfig.get_python_version()
+	src = venv / "lib" / f"python{pyver}" / "site-packages"
+	dest = Path(PREFIX) / "lib" / f"python{pyver}" / "dist-packages"
+	dest.mkdir(parents=True, exist_ok=True)
+	if not (src / "mpi4py").is_dir():
+		input(f"mpi4py not in {src} (pip may have found an existing shared copy), press enter to continue")
+		return
+	items = [src / "mpi4py"] + [Path(p) for p in glob.glob(str(src / "mpi4py-*-info"))]
+	for item in items:
+		target = dest / item.name
+		shutil.rmtree(target, ignore_errors=True)
+		shutil.copytree(item, target)
+	done(True, f"mpi4py install (shared in {dest})")
