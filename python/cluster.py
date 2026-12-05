@@ -149,6 +149,25 @@ def copy_slurm_config():
 	run(["chown", "-R", "slurm:slurm", SLURM_CONF_DIR])
 	return True
 
+def service_active(service):
+	return subprocess.run(["systemctl", "is-active", "--quiet", service]).returncode == 0
+
+def update_slurm_config():
+	"""Copy slurm.conf + cgroup.conf from the repo to the shared config folder and apply them."""
+	if not copy_slurm_config():
+		done(False, "Slurm config update")
+		return
+	print(f"Copied {', '.join(SLURM_FILES)} from {repo_config_dir()} to {SLURM_CONF_DIR}")
+	if confirm("Did you add or remove nodes? (needs a restart instead of a reconfigure)"):
+		ok = True
+		for service in ("slurmctld", "slurmd"):
+			if service_active(service):
+				ok = run(["systemctl", "restart", service]) and ok
+		input("Restart slurmd on every other node now (sudo systemctl restart slurmd), press enter to continue")
+		done(ok, "Slurm config update")
+	else:
+		done(run([f"{PREFIX}/bin/scontrol", "reconfigure"]), "Slurm config update")
+
 def build_slurm():
 	return build_tarball("slurm",
 		f"https://download.schedmd.com/slurm/slurm-{SLURM_VER}.tar.bz2",
