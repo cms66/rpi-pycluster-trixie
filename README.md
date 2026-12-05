@@ -27,6 +27,7 @@ Python setup and management for a home RPi cluster (64-bit Debian Trixie).
   gitlocaldir=/data/current/src/git
   defsysdir=/usr/local
   defdatadir=/data/current
+  imgdirectory=/data/current/sdm/images
   cams=("imx708" "imx219" "ov5647")
   subnet=192.168.1.0/24
 ```
