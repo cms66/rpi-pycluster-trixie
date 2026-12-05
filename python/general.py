@@ -73,6 +73,7 @@ def setup_opencv():
 		if check_file("/etc/exports", "/usr/local") == "NOTEXT": # Server installed, add export
 			with open("/etc/exports","a") as f:
 				f.write("/usr/local " + pvar.arrconf["subnet"] + "(rw,sync,no_subtree_check,no_root_squash)\n")
+			os.system("exportfs -ra")
 		os.system("apt-get -y install " + strdep)
 		os.system("git clone https://github.com/opencv/opencv.git")
 		os.system("git clone https://github.com/opencv/opencv_contrib.git")
