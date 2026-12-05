@@ -6,6 +6,7 @@ import lzma
 import shutil
 import subprocess
 import getpass
+import re
 import urllib.request
 from pathlib import Path
 import python.variables as pvar
@@ -187,6 +188,54 @@ def modify_image():
 		input(f"sdm failed (exit code {result.returncode}), {imgmod} may be incomplete, press enter to continue")
 		return
 	input(f"Image {imgmod} customized, press enter to continue")
+
+def confirm(prompt):
+	return input(f"{prompt} (Y/N): ").strip().lower() == "y"
+
+def run_rpiboot(timeout=30):
+	"""Run rpiboot to expose a Compute Module eMMC as a drive. Return True if it finished."""
+	if shutil.which("rpiboot") is None:
+		input("rpiboot not installed (run SDM - Install Server), press enter to continue")
+		return False
+	try:
+		res = subprocess.run(["rpiboot"], capture_output=True, text=True, timeout=timeout)
+	except subprocess.TimeoutExpired:
+		return False
+	lines = res.stdout.strip().splitlines()
+	return bool(lines) and lines[-1].strip() == "Second stage boot server done"
+
+def refresh_drives():
+	subprocess.run(["udevadm", "control", "--reload-rules"])
+	subprocess.run(["udevadm", "trigger"])
+	subprocess.run(["udevadm", "settle"])
+
+def select_drive():
+	"""List whole disks that are safe to burn, return chosen device name (e.g. sda) or None.
+	Disks with any mounted partition (including the system disk) are excluded."""
+	out = subprocess.run(["lsblk", "-J", "-o", "NAME,TYPE,SIZE,MODEL,TRAN,MOUNTPOINTS"],
+		capture_output=True, text=True).stdout
+	def mounted(dev):
+		if any(m for m in (dev.get("mountpoints") or []) if m):
+			return True
+		return any(mounted(c) for c in dev.get("children", []))
+	drives, skipped = [], []
+	for dev in json.loads(out)["blockdevices"]:
+		if dev["type"] != "disk" or dev["name"].startswith(("zram", "loop", "ram")):
+			continue
+		(skipped if mounted(dev) else drives).append(dev)
+	for dev in skipped:
+		print(f"Not listed (mounted): {dev['name']}")
+	if not drives:
+		input("No unmounted drives found, press enter to continue")
+		return None
+	for i, dev in enumerate(drives, 1):
+		desc = " ".join(x for x in (dev.get("size"), dev.get("tran"), dev.get("model")) if x)
+		print(f"{i})\t{dev['name']}\t{desc}".expandtabs(4))
+	sel = input("Select drive: ")
+	if sel.isdigit() and 1 <= int(sel) <= len(drives):
+		return drives[int(sel) - 1]["name"]
+	input("Invalid selection, press enter to continue")
+	return None
 
 def burn_image():
 	imgdir = Path(get_imgdir())
