@@ -1,7 +1,6 @@
 # Python generic functions
 
 import os
-import subprocess
 import python.variables as pvar
 import python.hardware as phdw
 import python.network as pnet
@@ -30,61 +29,23 @@ def show_config(): # TODO
 	print(pvar.arrconf['gitrepo']) # Works
 
 def set_owner(path, user):
+	"""Give path itself and everything in it to the normal user (git refuses repos owned by someone else)."""
 	id = pvar.usrid
+	os.lchown(path, id, id)
 	for root, dirs, files in os.walk(path):
-		# set perms on sub-directories  
-		for momo in dirs:
-			os.chown(os.path.join(root, momo), id, id)
-		# set perms on files
-		for momo in files:
-			os.chown(os.path.join(root, momo), id, id)
-
-def git(*args, quiet=False):
-	"""Run git in the setup repo as the normal user, return CompletedProcess."""
-	gitdir = pvar.arrconf["gitlocaldir"] + "/" + pvar.arrconf["gitrepo"]
-	return subprocess.run(["sudo", "-u", pvar.usrname, "git", "-C", gitdir] + list(args),
-		capture_output=quiet, text=True)
+		for name in dirs + files:
+			os.lchown(os.path.join(root, name), id, id)
 
 def update_setup():
-	"""Upload local changes to GitHub (if wanted), then download changes from GitHub."""
-	gitdir = pvar.arrconf["gitlocaldir"] + "/" + pvar.arrconf["gitrepo"]
-	pushurl = "origin" # Uses the user's own git sign-in (saved credentials or SSH key)
-	if pvar.arrconf.get("gitpat"): # Optional token instead
-		pushurl = f"https://{pvar.arrconf['gitpat']}@github.com/{pvar.arrconf['gituser']}/{pvar.arrconf['gitrepo']}.git"
-	set_owner(gitdir, pvar.usrid) # Files created by sudo menu options
-	branch = git("rev-parse", "--abbrev-ref", "HEAD", quiet=True).stdout.strip() or "main"
-	changes = git("status", "--porcelain", quiet=True).stdout.strip()
-	if changes:
-		print("Local changes:")
-		git("status", "--short")
-		if input("Upload local changes to GitHub? (Y/N): ").strip().lower() == "y":
-			msg = input("Change description: ").strip() or f"Update from {os.uname().nodename}"
-			git("add", "-A")
-			if git("-c", f"user.name={pvar.arrconf['gituser']}",
-				"-c", f"user.email={pvar.arrconf['gituser']}@users.noreply.github.com",
-				"commit", "-m", msg).returncode != 0:
-				input("Commit failed, nothing changed, press enter to continue")
-				return
-		else:
-			git("stash", "push", "-m", f"Local changes before update {os.uname().nodename}")
-			print("Local changes stashed (recover with: git stash pop)")
-	# Download, putting any local commits on top of GitHub's changes
-	if git("pull", "--rebase", "origin", branch).returncode != 0:
-		git("rebase", "--abort", quiet=True)
-		input("Download failed or changes clash with GitHub - nothing uploaded, press enter to continue")
-		return
-	ahead = git("rev-list", "--count", f"origin/{branch}..HEAD", quiet=True).stdout.strip()
-	if ahead not in ("", "0"):
-		# -H: use the user's home (saved credentials), no password prompt inside the menu
-		res = subprocess.run(["sudo", "-H", "-u", pvar.usrname, "env", "GIT_TERMINAL_PROMPT=0", "git", "-C", gitdir,
-			"push", pushurl, f"HEAD:{branch}"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
-		if res.returncode != 0:
-			print(res.stderr.replace(pvar.arrconf.get("gitpat") or "\0", "***"))
-			input(f"Upload failed - {pvar.usrname} needs a GitHub sign-in that can write to the repo (see README), "
-				"your changes are kept locally, press enter to continue")
-			return
-		git("fetch", "origin", quiet=True)
-		print(f"Uploaded {ahead} commit(s) to GitHub")
+	strdir = pvar.arrconf["gitlocaldir"] + "/" +  pvar.arrconf["gitrepo"].strip()
+	gitdir = "".join(strdir.splitlines())
+	strurl = "https://github.com/" +  pvar.arrconf["gituser"] + "/" +  pvar.arrconf["gitrepo"] + ".git".strip()
+	giturl = "".join(strurl.splitlines())
+	safe = f"git -c safe.directory={gitdir} " # Repo is owned by the normal user, menu runs as root
+	os.chdir(gitdir)
+	os.system(safe + "stash")
+	os.system(safe + "pull " + giturl)
+	set_owner(gitdir, pvar.usrid)
 	input("Setup update done, press enter to continue")
 
 def update_system():
