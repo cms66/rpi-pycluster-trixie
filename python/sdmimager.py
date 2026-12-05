@@ -101,9 +101,6 @@ def download_latest_os_images():
 		return
 	input(f"Downloads for {verlatest} to {latest_dir} complete, press enter to continue")
 
-def create_image():
-	input("create image - TODO, press enter to continue")
-
 def select_file(dirpath, pattern="*.img"):
 	"""Show numbered list of files in dirpath matching pattern, return chosen Path or None."""
 	files = sorted(Path(dirpath).glob(pattern))
@@ -192,4 +189,29 @@ def modify_image():
 	input(f"Image {imgmod} customized, press enter to continue")
 
 def burn_image():
-	input("burn image - TODO, press enter to continue")
+	imgdir = Path(get_imgdir())
+	# Select image from current
+	imgburn = select_file(imgdir / "current")
+	if imgburn is None or not confirm(f"{imgburn.name} selected - Continue?"):
+		return
+	# Check if rpiboot needed (for Compute Module eMMC drive)
+	if confirm("Run rpiboot for Compute Module?"):
+		print("Running rpiboot (up to 30 seconds)...")
+		bootres = "Drive available" if run_rpiboot() else "No drive available"
+		input(f"Outcome: {bootres}, press enter to continue")
+	refresh_drives()
+	# Select drive
+	drvsel = select_drive()
+	if drvsel is None or not confirm(f"{drvsel} selected - Continue?"):
+		return
+	inphost = input("Hostname: ").strip()
+	if not re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?", inphost):
+		input("Invalid hostname (letters, digits and -, max 63), press enter to continue")
+		return
+	if not confirm(f"Burn {imgburn} to /dev/{drvsel} with hostname {inphost}? ALL DATA ON {drvsel} WILL BE LOST"):
+		return
+	result = subprocess.run(["sdm", "--burn", f"/dev/{drvsel}", "--hostname", inphost, "--expand-root", str(imgburn)])
+	if result.returncode != 0:
+		input(f"sdm burn failed (exit code {result.returncode}), press enter to continue")
+		return
+	input(f"Burn {imgburn} to {drvsel} with hostname {inphost} complete - press enter to continue")
