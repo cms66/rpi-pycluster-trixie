@@ -177,8 +177,9 @@ def modify_image():
 	imgmod.chmod(0o664)
 
 	cmd = ["sdm", "--customize",
-		"--plugin", f"user:adduser={pvar.usrname}|password={usrpass}",
+		# Delete pi first so the user gets uid 1000 - every node must use the same uid (NFS shares by number)
 		"--plugin", "user:deluser=pi",
+		"--plugin", f"user:adduser={pvar.usrname}|uid=1000|password={usrpass}",
 		"--plugin", "L10n:host",
 		"--plugin", "disables:piwiz",
 		"--plugin", f"network:{network}",
