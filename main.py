@@ -10,6 +10,7 @@ import python.network as pnet
 import python.security as psec
 import python.envmod as pmod
 import python.sdmimager as psdm
+import python.zfs as pzfs
 
 def main():
 	pgen.read_config()
