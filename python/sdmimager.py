@@ -4,18 +4,24 @@ import os
 import json
 import lzma
 import shutil
+import subprocess
+import getpass
 import urllib.request
 from pathlib import Path
 import python.variables as pvar
 
 CATEGORIES_URL = "https://downloads.raspberrypi.org/operating-systems-categories.json"
 
+def get_imgdir():
+	"""Image directory: imgdirectory= in custom.conf, otherwise the default in variables.py."""
+	return pvar.arrconf.get("imgdirectory", pvar.defimgdir)
+
 def install_sdm_server():
 	os.system("apt-get -y install rpiboot") # For Compute module eMMC drives
 	os.system("curl -L https://raw.githubusercontent.com/gitbls/sdm/master/install-sdm | bash")
-	os.makedirs("/data/current/sdm/images/archive", exist_ok=True)
-	os.makedirs("/data/current/sdm/images/current", exist_ok=True)
-	os.makedirs("/data/current/sdm/images/latest", exist_ok=True)
+	imgdir = get_imgdir()
+	for sub in ("archive", "current", "latest"):
+		os.makedirs(f"{imgdir}/{sub}", exist_ok=True)
 	input("SDM server install done, press enter to continue")
 	
 def install_sdm_client():
@@ -65,7 +71,7 @@ def extract_xz(xz_path):
 	return img_path
 
 def download_latest_os_images():
-	imgdir = pvar.arrconf.get("imgdirectory", pvar.defimgdir)
+	imgdir = get_imgdir()
 	latest_dir = Path(imgdir) / "latest"
 	# Latest images - TODO - check releaseDate is in url
 	try:
@@ -98,8 +104,92 @@ def download_latest_os_images():
 def create_image():
 	input("create image - TODO, press enter to continue")
 
+def select_file(dirpath, pattern="*.img"):
+	"""Show numbered list of files in dirpath matching pattern, return chosen Path or None."""
+	files = sorted(Path(dirpath).glob(pattern))
+	if not files:
+		input(f"No {pattern} files in {dirpath}, press enter to continue")
+		return None
+	for i, f in enumerate(files, 1):
+		print(f"{i})\t{f.name}".expandtabs(4))
+	sel = input("Select image: ")
+	if sel.isdigit() and 1 <= int(sel) <= len(files):
+		return files[int(sel) - 1]
+	input("Invalid selection, press enter to continue")
+	return None
+
 def modify_image():
-	input("modify image - TODO, press enter to continue")
+	imgdir = Path(get_imgdir())
+	# Select latest or current directory
+	userdir = input("Use Latest or Current image? (L/C): ").lower()
+	if userdir == "l":
+		dirlist = "latest" # Copy to current, then customize
+	elif userdir == "c":
+		dirlist = "current" # Modify a current image
+	else:
+		input("Invalid option, press enter to continue")
+		return
+	imgsel = select_file(imgdir / dirlist)
+	if imgsel is None:
+		return
+	input(f"Modify image: {imgsel.name}")
+
+	if dirlist == "current":
+		imgmod = imgsel
+		input(f"Image to modify = {imgmod}")
+		subprocess.run(["sdm", "--explore", str(imgmod)])
+		return
+
+	# Latest: ask everything first so an invalid answer doesn't leave a half-made copy
+	imgid = input("Add identifier to image name: ").strip()
+	if not imgid:
+		input("No identifier entered, press enter to continue")
+		return
+	imgmod = imgdir / "current" / f"{imgsel.stem}-{imgid}.img"
+	if imgmod.exists():
+		input(f"{imgmod} already exists, press enter to continue")
+		return
+	input(f"New image: {imgmod.name}")
+	usrcon = input("Use WiFi or Ethernet? (W/E): ").lower()
+	if usrcon == "w":
+		try:
+			network = ("ifname=wlan0|ctype=wifi"
+				f"|wifi-ssid={pvar.arrconf['wifissid']}"
+				f"|wifi-password={pvar.arrconf['wifipassword']}"
+				f"|wificountry={pvar.arrconf['wificountry']}|noipv6")
+		except KeyError as e:
+			input(f"{e} missing from custom.conf, press enter to continue")
+			return
+	elif usrcon == "e":
+		network = "ifname=eth0|noipv6"
+	else:
+		input("Invalid option, press enter to continue")
+		return
+	usrpass = getpass.getpass(f"Password for {pvar.usrname}: ")
+	if not usrpass or "|" in usrpass:
+		input("Password must not be empty or contain |, press enter to continue")
+		return
+
+	# Copy to current for modification
+	print(f"Copying image {imgsel.name} to {imgmod.name}")
+	imgmod.parent.mkdir(parents=True, exist_ok=True)
+	shutil.copyfile(imgsel, imgmod)
+	shutil.chown(imgmod, user=pvar.usrname, group=pvar.usrname)
+	imgmod.chmod(0o664)
+
+	cmd = ["sdm", "--customize",
+		"--plugin", f"user:adduser={pvar.usrname}|password={usrpass}",
+		"--plugin", "user:deluser=pi",
+		"--plugin", "L10n:host",
+		"--plugin", "disables:piwiz",
+		"--plugin", f"network:{network}",
+		"--extend", "--expand-root", "--regen-ssh-host-keys", "--restart",
+		str(imgmod)]
+	result = subprocess.run(cmd)
+	if result.returncode != 0:
+		input(f"sdm failed (exit code {result.returncode}), {imgmod} may be incomplete, press enter to continue")
+		return
+	input(f"Image {imgmod} customized, press enter to continue")
 
 def burn_image():
 	input("burn image - TODO, press enter to continue")
