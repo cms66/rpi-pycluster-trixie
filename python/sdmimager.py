@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import getpass
 import re
+import tempfile
 import urllib.request
 from pathlib import Path
 import python.variables as pvar
@@ -237,6 +238,35 @@ def select_drive():
 	input("Invalid selection, press enter to continue")
 	return None
 
+def copy_boot_files(drv, files=("custom.conf", "hosts.txt"), srcdir="/boot/firmware"):
+	"""Mount the boot partition of a freshly burned drive and copy this node's config files to it."""
+	refresh_drives()
+	out = subprocess.run(["lsblk", "-ln", "-o", "NAME,TYPE", f"/dev/{drv}"], capture_output=True, text=True).stdout
+	parts = [line.split()[0] for line in out.splitlines() if line.split()[1:] == ["part"]]
+	if not parts:
+		input(f"No partitions found on {drv}, copy {', '.join(files)} manually, press enter to continue")
+		return
+	bootpart = f"/dev/{parts[0]}"
+	mnt = tempfile.mkdtemp(prefix="sdmboot-")
+	if subprocess.run(["mount", bootpart, mnt]).returncode != 0:
+		os.rmdir(mnt)
+		input(f"Could not mount {bootpart}, copy {', '.join(files)} manually, press enter to continue")
+		return
+	try:
+		for name in files:
+			src = Path(srcdir) / name
+			if src.is_file():
+				shutil.copyfile(src, Path(mnt) / name)
+				print(f"Copied {src} to {bootpart}")
+			else:
+				print(f"{src} not found, not copied")
+	finally:
+		subprocess.run(["sync"])
+		if subprocess.run(["umount", mnt]).returncode == 0:
+			os.rmdir(mnt)
+		else:
+			print(f"Could not unmount {mnt}, run: sudo umount {mnt}")
+
 def burn_image():
 	imgdir = Path(get_imgdir())
 	# Select image from current
@@ -263,4 +293,5 @@ def burn_image():
 	if result.returncode != 0:
 		input(f"sdm burn failed (exit code {result.returncode}), press enter to continue")
 		return
+	copy_boot_files(drvsel)
 	input(f"Burn {imgburn} to {drvsel} with hostname {inphost} complete - press enter to continue")
