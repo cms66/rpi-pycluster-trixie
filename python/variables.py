@@ -37,7 +37,8 @@ mnuZFSFull=[
 
 mnuHardwareFull=[
 "Setup - Hardware menu#",
-"PCIe#phdw.setup_pcie()",
+"PCIe - Enable Gen 3#phdw.setup_pcie()",
+"PCIe - Set Gen 2 (default)#phdw.set_pcie_gen2()",
 "Camera - CSI#phdw.setup_cam_csi()",
 "Back|Quit#"]
 
