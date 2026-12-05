@@ -116,7 +116,8 @@ def main():
 	setup_slurm_dirs()
 	update_system()
 	# Modify new + existing installs
-	os.system("sed -i 's/rootwait/rootwait cgroup_enable=cpuset cgroup_memory=1 cgroup_enable=memory swapaccount=1 systemd.unified_cgroup_hierarchy=0 ipv6.disable=1/g' /boot/firmware/cmdline.txt")
+	# cgroup v2 only (needed by Slurm). Pi firmware disables the memory controller, cgroup_enable=memory turns it back on
+	os.system("sed -i 's/rootwait/rootwait cgroup_enable=cpuset cgroup_enable=memory cgroup_memory=1 systemd.unified_cgroup_hierarchy=1 systemd.legacy_systemd_cgroup_controller=0 cgroup_no_v1=all ipv6.disable=1/g' /boot/firmware/cmdline.txt")
 	os.system("sed -i 's/#PermitRootLogin prohibit-password/PermitRootLogin no/g' /etc/ssh/sshd_config")
 	os.system("sed -i 's/#PubkeyAuthentication yes/PubkeyAuthentication yes/g' /etc/ssh/sshd_config")
 	os.system("sed -i 's/#FallbackNTP/FallbackNTP/g' /etc/systemd/timesyncd.conf")
