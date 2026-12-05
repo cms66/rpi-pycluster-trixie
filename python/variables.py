@@ -18,10 +18,23 @@ mnuMainFull = [
 "Hardware#show_menu(pvar.mnuHardwareFull)",
 "Network#show_menu(pvar.mnuNetworkFull)",
 "Environment Modules#show_menu(pvar.mnuModulesFull)",
+"Cluster (Munge/Slurm/OpenMPI)#show_menu(pvar.mnuClusterFull)",
 "OpenCV#setup_opencv()",
 "SDM#show_menu(pvar.mnuSDMFull)",
 "ZFS#show_menu(pvar.mnuZFSFull)",
 "Test#test_func()",
+"Back|Quit#"]
+
+mnuClusterFull=[
+"Setup - Cluster menu#",
+"Munge - Server#pclu.setup_munge_server()",
+"Munge - Client#pclu.setup_munge_client()",
+"Install - Cluster dependencies#pclu.install_cluster_deps()",
+"Install - Server plugins#pclu.install_server_plugins()",
+"Install - Slurm - Server#pclu.install_slurm_server()",
+"Install - Slurm - Client#pclu.install_slurm_client()",
+"Install - OpenMPI - Server#pclu.install_openmpi_server()",
+"Install - MPI4py - Server#pclu.install_mpi4py_server()",
 "Back|Quit#"]
 
 mnuHardwareFull=[
