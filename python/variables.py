@@ -17,10 +17,22 @@ mnuMainFull = [
 "Update system#update_system()",
 "Hardware#show_menu(pvar.mnuHardwareFull)",
 "Network#show_menu(pvar.mnuNetworkFull)",
+"ZFS#show_menu(pvar.mnuZFSFull)",
 "Environment Modules#show_menu(pvar.mnuModulesFull)",
 "OpenCV#setup_opencv()",
 "SDM#show_menu(pvar.mnuSDMFull)",
 "Test#test_func()",
+"Back|Quit#"]
+
+mnuZFSFull=[
+"Setup - ZFS menu#",
+"Install ZFS#pzfs.install_zfs_local()",
+"Create pool#pzfs.create_zfs_pool()",
+"Import pool#pzfs.import_zfs_pool()",
+"Set pool mount point#pzfs.set_zfs_pool_mount()",
+"Create dataset#pzfs.create_zfs_dataset()",
+"Pool status#pzfs.check_zpool_status()",
+"Destroy pool#pzfs.destroy_zfs_pool()",
 "Back|Quit#"]
 
 mnuHardwareFull=[
