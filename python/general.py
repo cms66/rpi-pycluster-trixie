@@ -8,6 +8,7 @@ import python.security as psec
 import python.envmod as pmod
 import python.sdmimager as psdm
 import python.zfs as pzfs
+import python.cluster as pclu
 
 def read_config():
 	conf = "/boot/firmware/custom.conf"
