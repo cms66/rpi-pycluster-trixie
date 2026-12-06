@@ -6,6 +6,7 @@ import os
 import glob
 import shutil
 import subprocess
+import time
 import sysconfig
 from pathlib import Path
 import python.variables as pvar
@@ -246,6 +247,126 @@ def install_slurm_client():
 	setup_slurm_dirs()
 	allow_cluster_firewall()
 	done(ok, "Slurm client install")
+
+#--------------------------------
+# Add / remove nodes (run on the head node)
+# Edits the live slurm.conf only (not the repo copy), then uses scontrol reconfigure,
+# which handles node changes without restarts on Slurm 24.11 and newer.
+#--------------------------------
+def live_conf():
+	return Path(SLURM_CONF_DIR) / "slurm.conf"
+
+def conf_nodes(lines):
+	"""Return {nodename: line index} for NodeName= lines."""
+	nodes = {}
+	for i, line in enumerate(lines):
+		if line.strip().startswith("NodeName="):
+			nodes[line.split()[0].split("=", 1)[1]] = i
+	return nodes
+
+def save_conf(lines):
+	conf = live_conf()
+	stamp = time.strftime('%Y%m%d-%H%M%S')
+	backup, n = conf.with_name(f"slurm.conf.bak-{stamp}"), 1
+	while backup.exists(): # Several changes in the same second
+		backup, n = conf.with_name(f"slurm.conf.bak-{stamp}-{n}"), n + 1
+	shutil.copy2(conf, backup)
+	conf.write_text("\n".join(lines) + "\n")
+	print(f"Saved {conf} (previous version: {backup.name})")
+
+def ssh_node(node, *cmd):
+	"""Run a command on a node as the normal user (uses their SSH keys)."""
+	return subprocess.run(["sudo", "-u", pvar.usrname, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", node] + list(cmd),
+		capture_output=True, text=True)
+
+def reconfigure():
+	return run([f"{PREFIX}/bin/scontrol", "reconfigure"])
+
+def add_slurm_node():
+	if not service_active("slurmctld"):
+		input("slurmctld is not running here - run this on the head node, press enter to continue")
+		return
+	node = input("Hostname of node to add: ").strip()
+	if not node:
+		return
+	lines = live_conf().read_text().splitlines()
+	nodes = conf_nodes(lines)
+	# Get the node's hardware definition from the node itself
+	res = ssh_node(node, f"{PREFIX}/sbin/slurmd", "-C")
+	nodeline = res.stdout.splitlines()[0].strip() if res.returncode == 0 and res.stdout else ""
+	if not nodeline.startswith(f"NodeName={node} "):
+		print(res.stderr.strip())
+		input(f"Could not get slurmd -C from {node} - check SSH keys and that Install - Slurm - Client was run on it, press enter to continue")
+		return
+	nodeline += " State=UNKNOWN"
+	print(nodeline)
+	if node in nodes:
+		if lines[nodes[node]].strip() == nodeline:
+			input(f"{node} already in slurm.conf, press enter to continue")
+			return
+		if not confirm(f"{node} already in slurm.conf with different values - replace?"):
+			return
+		lines[nodes[node]] = nodeline
+	else:
+		if not confirm(f"Add {node} to slurm.conf?"):
+			return
+		pos = max(nodes.values()) + 1 if nodes else len(lines)
+		lines.insert(pos, nodeline)
+	save_conf(lines)
+	ok = reconfigure()
+	# Start slurmd on the node now that it is in the config
+	res = ssh_node(node, "sudo", "systemctl", "restart", "slurmd")
+	if res.returncode != 0:
+		print(res.stderr.strip())
+		print(f"Could not start slurmd on {node} - run there: sudo systemctl restart slurmd")
+		ok = False
+	time.sleep(3)
+	run([f"{PREFIX}/bin/sinfo", "-N", "-n", node])
+	done(ok, f"Add {node}")
+
+def remove_slurm_node():
+	if not service_active("slurmctld"):
+		input("slurmctld is not running here - run this on the head node, press enter to continue")
+		return
+	lines = live_conf().read_text().splitlines()
+	nodes = conf_nodes(lines)
+	names = sorted(nodes)
+	for i, name in enumerate(names, 1):
+		print(f"{i})\t{name}".expandtabs(4))
+	sel = input("Select node to remove: ")
+	if not (sel.isdigit() and 1 <= int(sel) <= len(names)):
+		return
+	node = names[int(sel) - 1]
+	if node == os.uname().nodename and not confirm(f"{node} is this head node - remove it as a compute node?"):
+		return
+	partitions = [l for l in lines if l.strip().startswith("PartitionName=") and node in l]
+	if partitions:
+		print("This node is named in a partition line - edit it after removal:")
+		print("\n".join(partitions))
+	if not confirm(f"Drain and remove {node}?"):
+		return
+	# Drain: no new jobs, wait for running ones to finish
+	run([f"{PREFIX}/bin/scontrol", "update", f"nodename={node}", "state=drain", "reason=removing node"])
+	while True:
+		jobs = subprocess.run([f"{PREFIX}/bin/squeue", "-h", "-w", node], capture_output=True, text=True).stdout.strip()
+		if not jobs:
+			break
+		print(jobs)
+		if not confirm(f"Jobs still running on {node} - wait and check again? (N cancels the removal, node stays drained)"):
+			input(f"Removal cancelled - to undo the drain: scontrol update nodename={node} state=resume, press enter to continue")
+			return
+	# Stop slurmd on the node so it does not keep trying to register
+	if node != os.uname().nodename:
+		res = ssh_node(node, "sudo", "systemctl", "disable", "--now", "slurmd")
+		if res.returncode != 0:
+			print(f"Could not stop slurmd on {node} (offline?) - if it comes back, run there: sudo systemctl disable --now slurmd")
+	else:
+		run(["systemctl", "disable", "--now", "slurmd"])
+	del lines[nodes[node]]
+	save_conf(lines)
+	ok = reconfigure()
+	run([f"{PREFIX}/bin/sinfo"])
+	done(ok, f"Remove {node}")
 
 #---------
 # OpenMPI
