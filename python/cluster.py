@@ -327,7 +327,7 @@ def list_slurm_nodes():
 	if not os.path.exists(f"{PREFIX}/bin/sinfo"):
 		input(f"{PREFIX}/bin/sinfo not found - install Slurm first, press enter to continue")
 		return
-	res = subprocess.run([f"{PREFIX}/bin/sinfo", "-N", "-o", "%-12N %-10T %5c %10m %8O %E"])
+	res = subprocess.run([f"{PREFIX}/bin/sinfo", "-N", "-o", "%12N %10T %5c %10m %8O %E"])
 	if res.returncode != 0:
 		print("sinfo failed - is slurmctld running on the head node?")
 	input("press enter to continue")
