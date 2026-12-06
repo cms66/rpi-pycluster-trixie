@@ -36,6 +36,7 @@ mnuClusterFull=[
 "Update Slurm config#pclu.update_slurm_config()",
 "Slurm - Add node#pclu.add_slurm_node()",
 "Slurm - Remove node#pclu.remove_slurm_node()",
+"Slurm - List nodes#pclu.list_slurm_nodes()",
 "Install - OpenMPI - Server#pclu.install_openmpi_server()",
 "Install - MPI4py - Server#pclu.install_mpi4py_server()",
 "Back|Quit#"]
