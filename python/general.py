@@ -2,6 +2,7 @@
 
 import os
 import python.variables as pvar
+from python.utils import repo_dir
 import python.hardware as phdw
 import python.network as pnet
 import python.security as psec
@@ -39,8 +40,7 @@ def set_owner(path, user):
 			os.chown(os.path.join(root, momo), id, id)
 
 def update_setup():
-	strdir = pvar.arrconf["gitlocaldir"] + "/" +  pvar.arrconf["gitrepo"].strip()
-	gitdir = "".join(strdir.splitlines())
+	gitdir = str(repo_dir())
 	strurl = "https://github.com/" +  pvar.arrconf["gituser"] + "/" +  pvar.arrconf["gitrepo"] + ".git".strip()
 	giturl = "".join(strurl.splitlines())
 	cmd = "git pull " + giturl

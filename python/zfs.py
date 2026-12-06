@@ -2,8 +2,8 @@
 # Imports
 import os
 import re
-import json
 import subprocess
+from python.utils import confirm, select_item, list_disks
 
 # ashift = log2 of the drive sector size
 arr_ashift = [
@@ -19,22 +19,6 @@ arr_poolmode = {
 "raidz2": 3,
 "raidz3": 4}
 
-def confirm(prompt):
-	return input(f"{prompt} (Y/N): ").strip().lower() == "y"
-
-def select_item(items, title):
-	"""Show a numbered list, return the chosen item or None."""
-	if not items:
-		input(f"No {title} available, press enter to continue")
-		return None
-	for i, item in enumerate(items, 1):
-		print(f"{i})\t{item}".expandtabs(4))
-	sel = input(f"Select {title}: ")
-	if sel.isdigit() and 1 <= int(sel) <= len(items):
-		return items[int(sel) - 1]
-	input("Invalid selection, press enter to continue")
-	return None
-
 def list_pools():
 	out = subprocess.run(["zpool", "list", "-H", "-o", "name"], capture_output=True, text=True).stdout
 	return out.split()
@@ -48,13 +32,7 @@ def list_importable_pools():
 
 def list_free_drives():
 	"""Return [(by-id path, description)] for whole disks with nothing mounted, one entry per disk."""
-	out = subprocess.run(["lsblk", "-J", "-p", "-o", "NAME,TYPE,SIZE,MOUNTPOINTS"], capture_output=True, text=True).stdout
-	def mounted(dev):
-		if any(m for m in (dev.get("mountpoints") or []) if m):
-			return True
-		return any(mounted(c) for c in dev.get("children", []))
-	disks = {d["name"]: d for d in json.loads(out)["blockdevices"]
-		if d["type"] == "disk" and not mounted(d) and not os.path.basename(d["name"]).startswith(("zram", "loop", "ram"))}
+	disks = {d["name"]: d for d in list_disks()[0]}
 	byid = "/dev/disk/by-id"
 	found = {}
 	for name in sorted(os.listdir(byid)) if os.path.isdir(byid) else []:

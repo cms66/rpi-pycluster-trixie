@@ -11,6 +11,7 @@ import tempfile
 import urllib.request
 from pathlib import Path
 import python.variables as pvar
+from python.utils import confirm, select_item, list_disks
 
 CATEGORIES_URL = "https://downloads.raspberrypi.org/operating-systems-categories.json"
 
@@ -109,13 +110,8 @@ def select_file(dirpath, pattern="*.img"):
 	if not files:
 		input(f"No {pattern} files in {dirpath}, press enter to continue")
 		return None
-	for i, f in enumerate(files, 1):
-		print(f"{i})\t{f.name}".expandtabs(4))
-	sel = input("Select image: ")
-	if sel.isdigit() and 1 <= int(sel) <= len(files):
-		return files[int(sel) - 1]
-	input("Invalid selection, press enter to continue")
-	return None
+	name = select_item([f.name for f in files], "image")
+	return Path(dirpath) / name if name else None
 
 def modify_image():
 	imgdir = Path(get_imgdir())
@@ -191,9 +187,6 @@ def modify_image():
 		return
 	input(f"Image {imgmod} customized, press enter to continue")
 
-def confirm(prompt):
-	return input(f"{prompt} (Y/N): ").strip().lower() == "y"
-
 def run_rpiboot(timeout=30):
 	"""Run rpiboot to expose a Compute Module eMMC as a drive. Return True if it finished."""
 	if shutil.which("rpiboot") is None:
@@ -214,30 +207,18 @@ def refresh_drives():
 def select_drive():
 	"""List whole disks that are safe to burn, return chosen device name (e.g. sda) or None.
 	Disks with any mounted partition (including the system disk) are excluded."""
-	out = subprocess.run(["lsblk", "-J", "-o", "NAME,TYPE,SIZE,MODEL,TRAN,MOUNTPOINTS"],
-		capture_output=True, text=True).stdout
-	def mounted(dev):
-		if any(m for m in (dev.get("mountpoints") or []) if m):
-			return True
-		return any(mounted(c) for c in dev.get("children", []))
-	drives, skipped = [], []
-	for dev in json.loads(out)["blockdevices"]:
-		if dev["type"] != "disk" or dev["name"].startswith(("zram", "loop", "ram")):
-			continue
-		(skipped if mounted(dev) else drives).append(dev)
+	drives, skipped = list_disks()
 	for dev in skipped:
-		print(f"Not listed (mounted): {dev['name']}")
+		print(f"Not listed (mounted): {os.path.basename(dev['name'])}")
 	if not drives:
 		input("No unmounted drives found, press enter to continue")
 		return None
-	for i, dev in enumerate(drives, 1):
+	labels = []
+	for dev in drives:
 		desc = " ".join(x for x in (dev.get("size"), dev.get("tran"), dev.get("model")) if x)
-		print(f"{i})\t{dev['name']}\t{desc}".expandtabs(4))
-	sel = input("Select drive: ")
-	if sel.isdigit() and 1 <= int(sel) <= len(drives):
-		return drives[int(sel) - 1]["name"]
-	input("Invalid selection, press enter to continue")
-	return None
+		labels.append(f"{os.path.basename(dev['name'])}\t{desc}".expandtabs(4))
+	sel = select_item(labels, "drive")
+	return os.path.basename(drives[labels.index(sel)]["name"]) if sel else None
 
 def copy_boot_files(drv, files=("custom.conf", "hosts.txt"), srcdir="/boot/firmware"):
 	"""Mount the boot partition of a freshly burned drive and copy this node's config files to it."""

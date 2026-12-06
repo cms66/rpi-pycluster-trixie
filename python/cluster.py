@@ -10,6 +10,7 @@ import time
 import sysconfig
 from pathlib import Path
 import python.variables as pvar
+from python.utils import confirm, select_item, repo_dir
 
 # Versions - update here (checked December 2026)
 SLURM_VER = "26.11.0"
@@ -28,9 +29,6 @@ SLURM_FILES = ["slurm.conf", "cgroup.conf"]
 #--------
 # Helpers
 #--------
-def confirm(prompt):
-	return input(f"{prompt} (Y/N): ").strip().lower() == "y"
-
 def run(cmd, cwd=None):
 	"""Run a command (list), return True if it succeeded."""
 	print("> " + " ".join(cmd))
@@ -42,7 +40,7 @@ def run_all(cmds, cwd=None):
 
 def repo_config_dir():
 	"""Slurm config files kept in this repo (on the NFS share): <gitlocaldir>/<gitrepo>/slurm"""
-	return Path(pvar.arrconf["gitlocaldir"]) / pvar.arrconf["gitrepo"] / "slurm"
+	return repo_dir() / "slurm"
 
 def allow_cluster_firewall():
 	"""Slurm, srun and OpenMPI use fixed and random ports, so allow all traffic from the cluster subnet."""
@@ -330,13 +328,9 @@ def remove_slurm_node():
 		return
 	lines = live_conf().read_text().splitlines()
 	nodes = conf_nodes(lines)
-	names = sorted(nodes)
-	for i, name in enumerate(names, 1):
-		print(f"{i})\t{name}".expandtabs(4))
-	sel = input("Select node to remove: ")
-	if not (sel.isdigit() and 1 <= int(sel) <= len(names)):
+	node = select_item(sorted(nodes), "node to remove")
+	if node is None:
 		return
-	node = names[int(sel) - 1]
 	if node == os.uname().nodename and not confirm(f"{node} is this head node - remove it as a compute node?"):
 		return
 	partitions = [l for l in lines if l.strip().startswith("PartitionName=") and node in l]
