@@ -332,6 +332,154 @@ def list_slurm_nodes():
 		print("sinfo failed - is slurmctld running on the head node?")
 	input("press enter to continue")
 
+def user_run(cmd, timeout=180, stdin=None):
+	"""Run a command as the normal user (jobs and SSH run as them, not root). Return (ok, stdout)."""
+	try:
+		res = subprocess.run(["sudo", "-u", pvar.usrname] + cmd, capture_output=True, text=True,
+			input=stdin, timeout=timeout)
+	except subprocess.TimeoutExpired:
+		return False, ""
+	return res.returncode == 0, res.stdout
+
+def slurm_nodes():
+	"""Return ({node: (state, cpus)}, [usable nodes]) from sinfo, or (None, None) if sinfo fails.
+	Usable = responding (no *) and not down/drained, so jobs can run there."""
+	ok, out = user_run([f"{PREFIX}/bin/sinfo", "-h", "-N", "-o", "%N %T %c"], timeout=30)
+	if not ok:
+		return None, None
+	info = {}
+	for line in out.splitlines():
+		name, state, cpus = line.split()
+		info[name] = (state, int(cpus))
+	usable = [n for n in sorted(info) if not info[n][0].endswith("*")
+		and info[n][0].rstrip("~#!%$@^-") in ("idle", "mixed", "allocated", "completing")]
+	return info, usable
+
+def test_cluster():
+	"""Check every Slurm node: state, Munge, running a job, memory limits and MPI. Run after adding a node."""
+	if not os.path.exists(f"{PREFIX}/bin/sinfo"):
+		input(f"{PREFIX}/bin/sinfo not found - install Slurm first, press enter to continue")
+		return
+	info, usable = slurm_nodes()
+	if info is None:
+		input("sinfo failed - is slurmctld running on the head node? press enter to continue")
+		return
+	nodes = sorted(info)
+	res = {n: {"state": info[n][0]} for n in nodes}
+	here = os.uname().nodename
+	wait = "--immediate=30" # Fail instead of waiting if nodes are busy or not responding
+	# 1. Munge: a credential made here must decode on each node
+	print("Testing Munge...")
+	cred = subprocess.run(["munge", "-n"], capture_output=True, text=True).stdout
+	for n in nodes:
+		if n == here:
+			ok, out = user_run(["unmunge"], timeout=20, stdin=cred)
+		else:
+			ok, out = user_run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", n, "unmunge"], timeout=30, stdin=cred)
+		res[n]["munge"] = "Success" in out
+	if usable:
+		srun = [f"{PREFIX}/bin/srun", wait, "-w", ",".join(usable), "-N", str(len(usable))]
+		# 2. A job runs on every node
+		print("Testing jobs...")
+		ok, out = user_run(srun + ["hostname"])
+		for n in usable:
+			res[n]["job"] = n in out.split()
+		# 3. Memory limit enforced (cgroup v2): a 100 MB job sees 104857600
+		print("Testing memory limits...")
+		for n in usable:
+			ok, out = user_run([f"{PREFIX}/bin/srun", wait, "-w", n, "--mem=100M", "bash", "-c",
+				"cat /sys/fs/cgroup$(dirname $(cut -d: -f3 /proc/self/cgroup))/memory.max"], timeout=90)
+			res[n]["memory"] = out.strip() == "104857600"
+		# 4. MPI across all nodes: one rank per node, all in one job
+		print("Testing MPI...")
+		ok, out = user_run(srun + ["--ntasks-per-node=1", "python3", "-m", "mpi4py.bench", "helloworld"])
+		for n in usable:
+			res[n]["mpi"] = f"of {len(usable)} on {n}." in out
+	# Results
+	cols = ["munge", "job", "memory", "mpi"]
+	print(f"\n{'NODE':12} {'STATE':12} " + " ".join(f"{c.upper():7}" for c in cols))
+	allok = True
+	for n in nodes:
+		cells = []
+		for c in cols:
+			if c not in res[n]:
+				cells.append("-")
+				allok = False
+			else:
+				cells.append("ok" if res[n][c] else "FAIL")
+				allok = allok and res[n][c]
+		print(f"{n:12} {res[n]['state']:12} " + " ".join(f"{x:7}" for x in cells))
+	skipped = [n for n in nodes if n not in usable]
+	if skipped:
+		print(f"Not tested with jobs (down, drained or not responding): {', '.join(skipped)}")
+	done(allok, "Cluster test")
+
+def parse_result(out):
+	"""Read the RESULT line printed by mc_pi.py into a dict, or None."""
+	for line in out.splitlines():
+		if line.startswith("RESULT "):
+			return dict(kv.split("=", 1) for kv in line.split()[1:])
+	return None
+
+def test_performance():
+	"""Monte Carlo estimate of Pi: run on each node alone, then on all nodes at once, and compare."""
+	if not os.path.exists(f"{PREFIX}/bin/srun"):
+		input(f"{PREFIX}/bin/srun not found - install Slurm first, press enter to continue")
+		return
+	info, usable = slurm_nodes()
+	if info is None:
+		input("sinfo failed - is slurmctld running on the head node? press enter to continue")
+		return
+	if not usable:
+		input("No nodes available for jobs, press enter to continue")
+		return
+	script = repo_dir() / "python" / "mc_pi.py" # On the NFS share, so every node can read it
+	wait = "--immediate=30"
+	allnodes = ["-w", ",".join(usable), "-N", str(len(usable))]
+	# numpy and mpi4py must import on every node
+	ok, out = user_run([f"{PREFIX}/bin/srun", wait] + allnodes + ["--ntasks-per-node=1", "python3", "-c",
+		"import socket, numpy, mpi4py; print(socket.gethostname())"], timeout=120)
+	missing = [n for n in usable if n not in out.split()]
+	if missing:
+		input(f"numpy or mpi4py not available on: {', '.join(missing)} (install python3-numpy there), press enter to continue")
+		return
+	val = input("Samples per process in millions (enter for 50): ").strip() or "50"
+	if not val.isdigit() or int(val) < 1:
+		input("Not a valid number, press enter to continue")
+		return
+	samples = str(int(val) * 1_000_000)
+	# 1. Each node on its own, one process per CPU
+	rows = []
+	for n in usable:
+		print(f"Running on {n} ({info[n][1]} processes)...")
+		ok, out = user_run([f"{PREFIX}/bin/srun", wait, "-w", n, "-N", "1", "-n", str(info[n][1]),
+			"python3", str(script), samples], timeout=900)
+		rows.append((n, parse_result(out)))
+	# 2. All nodes together, one process per CPU on every node
+	procs = sum(info[n][1] for n in usable)
+	print(f"Running on all {len(usable)} nodes ({procs} processes)...")
+	ok, out = user_run([f"{PREFIX}/bin/srun", wait] + allnodes + ["-n", str(procs), "python3", str(script), samples], timeout=900)
+	rows.append((f"ALL ({len(usable)})", parse_result(out)))
+	# Results
+	print(f"\n{'RUN':12} {'PROCS':>5} {'SAMPLES':>10} {'TIME s':>8} {'M/s':>8}  {'PI':10} {'ERROR':>8}")
+	for name, r in rows:
+		if r is None:
+			print(f"{name:12} FAILED")
+			continue
+		print(f"{name:12} {r['procs']:>5} {int(r['samples']) // 1_000_000:>9}M {float(r['seconds']):>8.2f} "
+			f"{float(r['rate']):>8.1f}  {r['pi']:10} {r['error']:>8}")
+	single = [r for _, r in rows[:-1] if r]
+	total = rows[-1][1]
+	if total and len(single) == len(rows) - 1:
+		rate = float(total["rate"])
+		print(f"\nCluster speed vs sum of single-node speeds: {rate / sum(float(r['rate']) for r in single) * 100:.0f}%")
+		# Every process gets the same work, so all processes wait for the slowest node's processes
+		paced = int(total["procs"]) * min(float(r["rate"]) / int(r["procs"]) for r in single)
+		print(f"Cluster speed vs slowest node's pace:       {rate / paced * 100:.0f}%")
+		print("(The second figure near 100% means MPI and the network add little overhead.")
+		print(" A gap between the two figures is time fast nodes spend waiting for the slowest one.)")
+	done(all(r for _, r in rows), "Performance test")
+
 def remove_slurm_node():
 	if not service_active("slurmctld"):
 		input("slurmctld is not running here - run this on the head node, press enter to continue")
