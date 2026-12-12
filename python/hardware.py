@@ -1,6 +1,9 @@
 # Hardware functions
 import os
+import shlex
+import subprocess
 import python.variables as pvar
+from python.utils import confirm, select_item
 
 BOOTCONFIG = "/boot/firmware/config.txt"
 
@@ -48,5 +51,84 @@ def set_pcie_gen2():
 	write_bootconfig(newlines)
 	input("PCIe set to Gen 2 (reboot required), press enter to continue")
 
+#---------------
+# CSI cameras
+#---------------
+CAM_BLOCK = "# Compute Module cameras - set by setup menu"
+
+def pi_model():
+	with open("/proc/device-tree/model", "rb") as f:
+		return f.read().rstrip(b"\0").decode()
+
+def camera_list():
+	"""The cameras you have, from custom.conf, e.g. cams=("imx708" "imx219" "ov5647")."""
+	return shlex.split(pvar.arrconf.get("cams", "").strip().strip("()"))
+
 def setup_cam_csi():
-	input("CSI Cam = TODO - press enter to continue")
+	# python3-picamera2
+	res = subprocess.run(["dpkg-query", "--show", "--showformat=${Status}", "python3-picamera2"],
+		capture_output=True, text=True)
+	if res.stdout.strip() == "install ok installed":
+		print("python3-picamera2 already installed")
+	elif subprocess.run(["apt-get", "-y", "install", "--no-install-recommends", "python3-picamera2"]).returncode == 0:
+		print("python3-picamera2 installed")
+	else:
+		print("python3-picamera2 install failed")
+	# Cameras detected now
+	print("Cameras detected:")
+	subprocess.run(["rpicam-hello", "--list-cameras"])
+	# Compute Modules need cameras set manually in config.txt
+	model = pi_model()
+	print(f"Model = {model}")
+	if "Compute Module" in model:
+		show_cam_config()
+		if confirm("Change camera configuration?"):
+			update_cam_config(model)
+	input("CSI camera setup done, press enter to continue")
+
+def show_cam_config():
+	lines = read_bootconfig()
+	cam_lines = [l for l in lines if l.strip().startswith(("camera_auto_detect", "dtoverlay="))
+		and (l.strip().startswith("camera_auto_detect") or l.split("=", 1)[1].split(",")[0].strip() in camera_list())]
+	print("Current camera settings in config.txt:")
+	print("\n".join("  " + l for l in cam_lines) if cam_lines else "  none (camera auto detect)")
+
+def update_cam_config(model):
+	"""Choose a camera for each connector and write it to config.txt (reboot required).
+	Manual camera overlays only work with camera_auto_detect=0; CAM1 is the default port, ,cam0 selects CAM0."""
+	cams = camera_list()
+	choice = {}
+	for port in ("1", "0"):
+		print(f"Camera on CAM/DISP{port}:")
+		options = cams + ["none"]
+		sel = select_item(options, f"camera for CAM/DISP{port}")
+		if sel is None:
+			return
+		choice[port] = None if sel == "none" else sel
+	if choice["0"] == "imx500":
+		input("imx500 (AI Camera) is only supported on CAM/DISP1, press enter to continue")
+		return
+	lines = read_bootconfig()
+	# Remove the previous block written by this menu
+	if CAM_BLOCK in lines:
+		start = lines.index(CAM_BLOCK)
+		end = start + 1
+		while end < len(lines) and (lines[end].startswith("camera_auto_detect=0") or lines[end].startswith("dtoverlay=")):
+			end += 1
+		del lines[start:end]
+	# camera_auto_detect=1 elsewhere would stop manual overlays working
+	lines = [("#" + l + " # disabled by setup menu" if l.strip() == "camera_auto_detect=1" else l) for l in lines]
+	if choice["1"] or choice["0"]:
+		block = [CAM_BLOCK, "camera_auto_detect=0"]
+		if choice["1"]:
+			block.append(f"dtoverlay={choice['1']}")
+		if choice["0"]:
+			block.append(f"dtoverlay={choice['0']},cam0")
+		lines += block
+	else: # No cameras chosen - go back to auto detect
+		lines = [(l.split(" # disabled by setup menu")[0].lstrip("#") if l.endswith("# disabled by setup menu") else l) for l in lines]
+	write_bootconfig(lines)
+	print(f"CAM/DISP1: {choice['1'] or 'none'}, CAM/DISP0: {choice['0'] or 'none'}")
+	if choice["1"] and "Compute Module 5" in model:
+		print("CAM/DISP1 on the CM5 IO Board needs both J6 jumpers fitted")
+	input("Camera config updated (reboot required), press enter to continue")
