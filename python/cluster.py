@@ -97,9 +97,10 @@ def setup_munge_client():
 # Dependencies + plugins
 #-----------------------
 def install_cluster_deps():
-	# libdbus-1-dev + linux-libc-dev (bpf.h) are needed for cgroup v2, zlib for PMIx
+	# libdbus-1-dev + linux-libc-dev (bpf.h) are needed for cgroup v2, zlib for PMIx,
+	# python3-numpy on every node that runs Python MPI jobs (e.g. the performance test)
 	ok = run(["apt-get", "-y", "install", "libmunge-dev", "libpam-dev", "libreadline-dev", "libmariadb-dev",
-		"libevent-dev", "libdbus-1-dev", "linux-libc-dev", "libglib2.0-dev", "zlib1g-dev", "wget"])
+		"libevent-dev", "libdbus-1-dev", "linux-libc-dev", "libglib2.0-dev", "zlib1g-dev", "wget", "python3-numpy"])
 	done(ok, "Cluster dependencies")
 
 def install_hwloc():
