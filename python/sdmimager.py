@@ -8,6 +8,7 @@ import subprocess
 import getpass
 import re
 import tempfile
+import time
 import urllib.request
 from pathlib import Path
 import python.variables as pvar
@@ -204,6 +205,22 @@ def refresh_drives():
 	subprocess.run(["udevadm", "trigger"])
 	subprocess.run(["udevadm", "settle"])
 
+def wait_for_new_drive(before, timeout=60):
+	"""After rpiboot, the Compute Module takes a few seconds to start and present its eMMC.
+	Wait until a disk not in 'before' appears with a non-zero size. Return its name or None."""
+	print("Waiting for the Compute Module drive to appear", end="", flush=True)
+	for _ in range(timeout // 2):
+		refresh_drives()
+		free, used = list_disks()
+		for dev in free:
+			if dev["name"] not in before and dev.get("size") not in (None, "", "0B"):
+				print(f" found {os.path.basename(dev['name'])} ({dev['size']})")
+				return os.path.basename(dev["name"])
+		print(".", end="", flush=True)
+		time.sleep(2)
+	print(" not found")
+	return None
+
 def select_drive():
 	"""List whole disks that are safe to burn, return chosen device name (e.g. sda) or None.
 	Disks with any mounted partition (including the system disk) are excluded."""
@@ -257,8 +274,13 @@ def burn_image():
 		return
 	# Check if rpiboot needed (for Compute Module eMMC drive)
 	if confirm("Run rpiboot for Compute Module?"):
+		before = {d["name"] for d in sum(list_disks(), [])} # Drives already present
 		print("Running rpiboot (up to 30 seconds)...")
-		bootres = "Drive available" if run_rpiboot() else "No drive available"
+		if not run_rpiboot():
+			input("Outcome: rpiboot did not finish - check the J2 jumper and USB cable, press enter to continue")
+			return
+		drv = wait_for_new_drive(before)
+		bootres = f"Drive available ({drv})" if drv else "rpiboot finished but no new drive appeared"
 		input(f"Outcome: {bootres}, press enter to continue")
 	refresh_drives()
 	# Select drive
