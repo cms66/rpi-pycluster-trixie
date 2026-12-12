@@ -49,6 +49,7 @@ mnuHardwareFull=[
 "PCIe - Set Gen 2 (default)#phdw.set_pcie_gen2()",
 "Camera - CSI#phdw.setup_cam_csi()",
 "I2C#phdw.setup_i2c()",
+"I2C - Test sensors#phdw.test_i2c_sensors()",
 "GPS - PA1010D#phdw.setup_gps_pa1010d()",
 "Python - USB (pyusb)#phdw.setup_python_usb()",
 "Back|Quit#"]

@@ -1,6 +1,8 @@
 # Hardware functions
 import os
+import fcntl
 import shlex
+import time
 import subprocess
 import python.variables as pvar
 from python.utils import confirm, select_item, pip_to_shared
@@ -203,3 +205,136 @@ def setup_python_usb():
 		ok = res.returncode == 0
 		msg = f"pyusb {res.stdout.strip()} {msg}" if ok else "installed, but python3 cannot import usb"
 	input(f"Python - USB setup {'done' if ok else 'FAILED'} ({msg}), press enter to continue")
+
+#---------------
+# I2C sensor test (bus 1, GPIO 2/3)
+# Registers checked against Adafruit's CircuitPython drivers for each chip
+#---------------
+def i2c_scan(bus=1):
+	"""Addresses that answer on the bus, from i2cdetect."""
+	out = subprocess.run(["i2cdetect", "-y", str(bus)], capture_output=True, text=True).stdout
+	found = []
+	for line in out.splitlines()[1:]:
+		for cell in line.split(":", 1)[-1].split():
+			if cell not in ("--", "UU"):
+				found.append(int(cell, 16))
+	return found
+
+def s16(lo, hi):
+	"""Two register bytes to a signed 16-bit number."""
+	v = lo | (hi << 8)
+	return v - 65536 if v > 32767 else v
+
+def i2c_read(addr, n, busnum=1):
+	"""Read n bytes from a device in one I2C transaction (no register address), as the BH1750 needs."""
+	fd = os.open(f"/dev/i2c-{busnum}", os.O_RDWR)
+	try:
+		fcntl.ioctl(fd, 0x0703, addr) # I2C_SLAVE
+		return os.read(fd, n)
+	finally:
+		os.close(fd)
+
+def read_regs(bus, addr, reg, n):
+	return [bus.read_byte_data(addr, reg + i) for i in range(n)]
+
+def test_lsm6dsox(bus, addr):
+	"""Accelerometer + gyroscope. WHO_AM_I 0x0F = 0x6C."""
+	if bus.read_byte_data(addr, 0x0F) != 0x6C:
+		return "not an LSM6DSOX (WHO_AM_I mismatch)"
+	bus.write_byte_data(addr, 0x12, 0x44) # CTRL3_C: block data update, register auto-increment
+	bus.write_byte_data(addr, 0x10, 0x40) # CTRL1_XL: accelerometer 104 Hz, +-2 g
+	bus.write_byte_data(addr, 0x11, 0x40) # CTRL2_G: gyroscope 104 Hz, 250 dps
+	time.sleep(0.1)
+	a = read_regs(bus, addr, 0x28, 6)
+	g = read_regs(bus, addr, 0x22, 6)
+	t = read_regs(bus, addr, 0x20, 2)
+	acc = [s16(a[i], a[i + 1]) * 0.061 / 1000 for i in (0, 2, 4)] # g
+	gyr = [s16(g[i], g[i + 1]) * 8.75 / 1000 for i in (0, 2, 4)] # degrees/s
+	temp = s16(t[0], t[1]) / 256 + 25.0
+	total = sum(x * x for x in acc) ** 0.5
+	return (f"accel x {acc[0]:+.2f} y {acc[1]:+.2f} z {acc[2]:+.2f} g (total {total:.2f} g, about 1.00 at rest), "
+		f"gyro x {gyr[0]:+.1f} y {gyr[1]:+.1f} z {gyr[2]:+.1f} dps, temp {temp:.1f} C")
+
+def test_lis3mdl(bus, addr):
+	"""Magnetometer. WHO_AM_I 0x0F = 0x3D."""
+	if bus.read_byte_data(addr, 0x0F) != 0x3D:
+		return "not an LIS3MDL (WHO_AM_I mismatch)"
+	bus.write_byte_data(addr, 0x20, 0x70) # CTRL_REG1: X/Y ultra-high performance, 10 Hz
+	bus.write_byte_data(addr, 0x21, 0x00) # CTRL_REG2: +-4 gauss
+	bus.write_byte_data(addr, 0x23, 0x0C) # CTRL_REG4: Z ultra-high performance
+	bus.write_byte_data(addr, 0x22, 0x00) # CTRL_REG3: continuous measurement
+	time.sleep(0.2)
+	m = read_regs(bus, addr, 0x28, 6)
+	mag = [s16(m[i], m[i + 1]) / 6842 * 100 for i in (0, 2, 4)] # microtesla
+	total = sum(x * x for x in mag) ** 0.5
+	return (f"x {mag[0]:+.1f} y {mag[1]:+.1f} z {mag[2]:+.1f} uT "
+		f"(total {total:.1f} uT; the Earth's field is about 25-65)")
+
+def test_bh1750(bus, addr):
+	"""Light sensor: power on, one high-resolution reading. lux = raw / 1.2"""
+	bus.write_byte(addr, 0x01) # Power on
+	bus.write_byte(addr, 0x20) # One-time high resolution measurement
+	time.sleep(0.18) # Worst-case conversion time
+	hi, lo = i2c_read(addr, 2) # Result is 2 bytes, high byte first, in one read
+	return f"{((hi << 8) | lo) / 1.2:.1f} lux"
+
+def identify_5c(bus):
+	"""0x5C is the BH1750's alternative address, and also an LPS22/LPS25 pressure sensor address."""
+	try:
+		chip = {0xB1: "LPS22HB", 0xB3: "LPS22HH", 0xBD: "LPS25H"}.get(bus.read_byte_data(0x5C, 0x0F))
+	except OSError:
+		chip = None
+	if chip:
+		return f"{chip} pressure sensor"
+	try:
+		return "BH1750-compatible light sensor (ADDR pin high): " + test_bh1750(bus, 0x5C)
+	except OSError:
+		return "unknown device"
+
+def test_i2c_sensors():
+	"""Find and read each I2C sensor on bus 1: LSM6DSOX, LIS3MDL, BH1750, PA1010D GPS."""
+	if not os.path.exists("/dev/i2c-1"):
+		input("I2C is not enabled - run Hardware > I2C first, press enter to continue")
+		return
+	try:
+		import smbus
+	except ImportError:
+		input("python3-smbus not installed - run Hardware > I2C first, press enter to continue")
+		return
+	found = i2c_scan()
+	print("Devices on I2C bus 1: " + (" ".join(f"0x{a:02x}" for a in found) or "none"))
+	sensors = [ # (name, possible addresses, test)
+		("LSM6DSOX accel/gyro", (0x6A, 0x6B), test_lsm6dsox),
+		("LIS3MDL magnetometer", (0x1C, 0x1E), test_lis3mdl),
+		("BH1750 light", (0x23,), test_bh1750),
+	]
+	bus = smbus.SMBus(1)
+	known = {0x10}
+	allok = True
+	for name, addrs, test in sensors:
+		known.update(addrs)
+		addr = next((a for a in addrs if a in found), None)
+		if addr is None:
+			print(f"{name:22} NOT FOUND (expected at {' or '.join(f'0x{a:02x}' for a in addrs)})")
+			allok = False
+			continue
+		try:
+			print(f"{name:22} 0x{addr:02x}  {test(bus, addr)}")
+		except OSError as e:
+			print(f"{name:22} 0x{addr:02x}  read failed: {e}")
+			allok = False
+	# GPS
+	if 0x10 in found:
+		try:
+			subprocess.run(["python3", "-c", GPS_CHECK], timeout=20)
+		except subprocess.TimeoutExpired:
+			print("GPS check timed out")
+	else:
+		print(f"{'PA1010D GPS':22} NOT FOUND (expected at 0x10) - check SDA/SCL on GPIO 2/3 and power")
+		allok = False
+	# Anything else on the bus
+	for a in found:
+		if a not in known:
+			print(f"{'Other device':22} 0x{a:02x}  {identify_5c(bus) if a == 0x5C else 'not identified'}")
+	bus.close()
+	input(f"I2C sensor test {'done' if allok else 'done - some sensors missing or failed'}, press enter to continue")
