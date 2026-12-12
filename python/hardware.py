@@ -132,3 +132,22 @@ def update_cam_config(model):
 	if choice["1"] and "Compute Module 5" in model:
 		print("CAM/DISP1 on the CM5 IO Board needs both J6 jumpers fitted")
 	input("Camera config updated (reboot required), press enter to continue")
+
+#---------------
+# I2C
+#---------------
+def setup_i2c():
+	"""Install I2C tools and enable the ARM I2C bus (GPIO 2/3) using raspi-config, which sets
+	dtparam=i2c_arm=on in config.txt, adds i2c-dev to /etc/modules once, and enables both now."""
+	ok = subprocess.run(["apt-get", "-y", "install", "i2c-tools", "python3-smbus", "gpiod"]).returncode == 0
+	if not ok:
+		print("Package install failed")
+	if subprocess.run(["raspi-config", "nonint", "do_i2c", "0"]).returncode != 0:
+		input("raspi-config could not enable I2C, press enter to continue")
+		return
+	if os.path.exists("/dev/i2c-1"):
+		print("I2C bus 1 enabled - devices found (addresses shown, -- = none):")
+		subprocess.run(["i2cdetect", "-y", "1"])
+	else:
+		print("I2C enabled in config.txt - /dev/i2c-1 will appear after a reboot")
+	input(f"I2C setup {'done' if ok else 'done, but packages failed'}, press enter to continue")
