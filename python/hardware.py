@@ -3,7 +3,7 @@ import os
 import shlex
 import subprocess
 import python.variables as pvar
-from python.utils import confirm, select_item
+from python.utils import confirm, select_item, pip_to_shared
 
 BOOTCONFIG = "/boot/firmware/config.txt"
 
@@ -151,3 +151,55 @@ def setup_i2c():
 	else:
 		print("I2C enabled in config.txt - /dev/i2c-1 will appear after a reboot")
 	input(f"I2C setup {'done' if ok else 'done, but packages failed'}, press enter to continue")
+
+#---------------
+# GPS - Pimoroni PA1010D (I2C address 0x10)
+#---------------
+GPS_CHECK = """
+import time
+from pa1010d import PA1010D
+gps = PA1010D()
+end = time.time() + 10
+try:
+	while time.time() < end:
+		if gps.update():
+			d = gps.data
+			print(f"GPS responding - fix quality {d.get('gps_qual')}, satellites {d.get('num_sats')}, "
+				f"lat {d.get('latitude')}, lon {d.get('longitude')}")
+			break
+		time.sleep(0.5)
+	else:
+		print("GPS: no data in 10 seconds")
+except OSError:
+	print("GPS not answering at I2C address 0x10 - check wiring and power (i2cdetect -y -r 1)")
+"""
+
+def setup_gps_pa1010d():
+	"""Install Pimoroni's pa1010d library (and pynmea2) for every node, then check the GPS answers.
+	It also needs python3-smbus, which the I2C option installs."""
+	subprocess.run(["apt-get", "-y", "install", "python3-smbus"])
+	ok, msg = pip_to_shared(["pa1010d"], ["pa1010d", "pynmea2"])
+	print(f"pa1010d install {'done' if ok else 'FAILED'} ({msg})")
+	if ok:
+		if not os.path.exists("/dev/i2c-1"):
+			print("I2C is not enabled - run Hardware > I2C first")
+		else:
+			try:
+				subprocess.run(["python3", "-c", GPS_CHECK], timeout=20)
+			except subprocess.TimeoutExpired:
+				print("GPS check timed out")
+			print("(No fix indoors is normal - the GPS needs a view of the sky)")
+	input("GPS setup done, press enter to continue")
+
+#---------------
+# Python - USB (pyusb)
+#---------------
+def setup_python_usb():
+	"""Install pyusb (imported as usb) for every node. It needs the libusb-1.0 library on each node."""
+	subprocess.run(["apt-get", "-y", "install", "libusb-1.0-0"])
+	ok, msg = pip_to_shared(["pyusb"], ["usb"])
+	if ok: # Check system python3 can import it from the shared folder
+		res = subprocess.run(["python3", "-c", "import usb; print(usb.__version__)"], capture_output=True, text=True)
+		ok = res.returncode == 0
+		msg = f"pyusb {res.stdout.strip()} {msg}" if ok else "installed, but python3 cannot import usb"
+	input(f"Python - USB setup {'done' if ok else 'FAILED'} ({msg}), press enter to continue")

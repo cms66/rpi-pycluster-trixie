@@ -3,7 +3,10 @@
 # without the two-way imports that general.py would cause.
 import os
 import json
+import glob
+import shutil
 import subprocess
+import sysconfig
 from pathlib import Path
 import python.variables as pvar
 
@@ -44,3 +47,35 @@ def list_disks():
 def repo_dir():
 	"""Local copy of the setup repo: <gitlocaldir>/<gitrepo> from custom.conf."""
 	return Path(pvar.arrconf["gitlocaldir"].strip()) / pvar.arrconf["gitrepo"].strip()
+
+def pip_to_shared(packages, modules, path=None):
+	"""pip install packages into the user's venv (as the user, so the venv stays theirs), then copy
+	the named modules and their *-info folders to /usr/local/lib/pythonX.Y/dist-packages, where
+	python3 finds them on every node (/usr/local is shared over NFS). Return (ok, message)."""
+	venv = Path(pvar.usrpath) / ".venv"
+	pip = venv / "bin" / "pip"
+	if not pip.exists():
+		return False, f"Python virtual environment {venv} not found"
+	cmd = ["sudo", "-u", pvar.usrname, "env"] + ([f"PATH={path}"] if path else [])
+	# --ignore-installed: install into the venv even if a shared copy is already visible there
+	cmd += [str(pip), "install", "--ignore-installed"] + packages
+	print("> " + " ".join(cmd))
+	if subprocess.run(cmd).returncode != 0:
+		return False, "pip install failed"
+	pyver = sysconfig.get_python_version()
+	src = venv / "lib" / f"python{pyver}" / "site-packages"
+	dest = Path("/usr/local/lib") / f"python{pyver}" / "dist-packages"
+	dest.mkdir(parents=True, exist_ok=True)
+	items = []
+	for mod in modules:
+		if not (src / mod).is_dir():
+			return False, f"{mod} not found in {src}"
+		items.append(src / mod)
+	# Install records (*.dist-info) are named after the pip package, which can differ
+	# from the module name (pyusb installs module usb), so match both
+	for name in set(modules) | {p.replace("-", "_") for p in packages}:
+		items += [Path(p) for p in glob.glob(str(src / f"{name}-*-info"))]
+	for item in dict.fromkeys(items): # Each once, in order
+		shutil.rmtree(dest / item.name, ignore_errors=True)
+		shutil.copytree(item, dest / item.name)
+	return True, f"shared in {dest}"

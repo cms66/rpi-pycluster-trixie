@@ -3,14 +3,12 @@
 # so the server builds once and clients only need their local services set up.
 
 import os
-import glob
 import shutil
 import subprocess
 import time
-import sysconfig
 from pathlib import Path
 import python.variables as pvar
-from python.utils import confirm, select_item, repo_dir
+from python.utils import confirm, select_item, repo_dir, pip_to_shared
 
 # Versions - update here (checked December 2026)
 SLURM_VER = "26.11.0"
@@ -535,25 +533,6 @@ def install_openmpi_server():
 	done(ok, "OpenMPI server install")
 
 def install_mpi4py_server():
-	venv = Path(pvar.usrpath) / ".venv"
-	if not (venv / "bin" / "pip").exists():
-		input(f"Python virtual environment {venv} not found, press enter to continue")
-		return
-	# Install as the user so the venv stays owned by them
-	if not run(["sudo", "-u", pvar.usrname, "env", f"PATH={PREFIX}/bin:/usr/bin:/bin", str(venv / "bin" / "pip"), "install", "mpi4py"]):
-		done(False, "mpi4py install")
-		return
-	# Make available to all nodes via the shared /usr/local
-	pyver = sysconfig.get_python_version()
-	src = venv / "lib" / f"python{pyver}" / "site-packages"
-	dest = Path(PREFIX) / "lib" / f"python{pyver}" / "dist-packages"
-	dest.mkdir(parents=True, exist_ok=True)
-	if not (src / "mpi4py").is_dir():
-		input(f"mpi4py not in {src} (pip may have found an existing shared copy), press enter to continue")
-		return
-	items = [src / "mpi4py"] + [Path(p) for p in glob.glob(str(src / "mpi4py-*-info"))]
-	for item in items:
-		target = dest / item.name
-		shutil.rmtree(target, ignore_errors=True)
-		shutil.copytree(item, target)
-	done(True, f"mpi4py install (shared in {dest})")
+	# Built against the shared OpenMPI, so mpicc must be on PATH
+	ok, msg = pip_to_shared(["mpi4py"], ["mpi4py"], path=f"{PREFIX}/bin:/usr/bin:/bin")
+	done(ok, f"mpi4py install ({msg})")
