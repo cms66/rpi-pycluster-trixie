@@ -51,6 +51,7 @@ mnuHardwareFull=[
 "I2C#phdw.setup_i2c()",
 "I2C - Test sensors#phdw.test_i2c_sensors()",
 "Steppers - Test#phdw.test_steppers()",
+"Drive - Test moves#phdw.test_drive()",
 "GPS - PA1010D#phdw.setup_gps_pa1010d()",
 "Python - USB (pyusb)#phdw.setup_python_usb()",
 "Back|Quit#"]

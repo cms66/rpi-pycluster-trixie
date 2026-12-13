@@ -340,20 +340,26 @@ STEPPERS = {
 HALF_STEPS = [(1, 0, 0, 0), (1, 1, 0, 0), (0, 1, 0, 0), (0, 1, 1, 0), (0, 0, 1, 0), (0, 0, 1, 1), (0, 0, 0, 1), (1, 0, 0, 1)]
 STEPS_PER_REV = 4096 # Half steps per output shaft turn (64:1 gearbox)
 
-def run_stepper(pins, steps, delay=0.002):
-	"""Turn a stepper by steps half-steps (negative = reverse), then switch all coils off."""
+def run_steppers(motors, steps, delay=0.002):
+	"""Turn several steppers together, in lockstep, by steps half-steps.
+	motors = {pins: direction}, direction 1 or -1. All coils are switched off afterwards."""
 	from gpiozero import DigitalOutputDevice
-	coils = [DigitalOutputDevice(p) for p in pins]
+	coils = {pins: [DigitalOutputDevice(p) for p in pins] for pins in motors}
 	try:
-		seq = HALF_STEPS if steps >= 0 else HALF_STEPS[::-1]
-		for i in range(abs(steps)):
-			for coil, on in zip(coils, seq[i % 8]):
-				coil.value = on
+		for i in range(steps):
+			for pins, direction in motors.items():
+				for coil, on in zip(coils[pins], HALF_STEPS[(i * direction) % 8]):
+					coil.value = on
 			time.sleep(delay)
 	finally:
-		for coil in coils: # Coils left on get hot and waste power
-			coil.off()
-			coil.close()
+		for group in coils.values(): # Coils left on get hot and waste power
+			for coil in group:
+				coil.off()
+				coil.close()
+
+def run_stepper(pins, steps, delay=0.002):
+	"""Turn one stepper by steps half-steps (negative = reverse)."""
+	run_steppers({pins: 1 if steps >= 0 else -1}, abs(steps), delay)
 
 def test_steppers():
 	"""Turn each stepper 1/8 turn (45 degrees) forward and back so you can check direction and wiring."""
@@ -382,3 +388,43 @@ def test_steppers():
 		except Exception as e:
 			print(f"{name}: failed - {e}")
 	input("Stepper test done, press enter to continue")
+
+#---------------
+# Drive test - both wheels together
+#---------------
+# Wheel direction for "forward". The motors face opposite ways, so one turns each way.
+# If the robot goes backwards when told forward, flip both; if it spins, flip one.
+LEFT_FORWARD = 1
+RIGHT_FORWARD = -1
+
+def test_drive():
+	"""Drive forward 1 wheel turn, back 1 turn, spin left 1 turn, spin right 1 turn."""
+	import importlib.util
+	if importlib.util.find_spec("gpiozero") is None:
+		input("python3-gpiozero not installed (sudo apt install python3-gpiozero), press enter to continue")
+		return
+	left, right = STEPPERS["Drive L"], STEPPERS["Drive R"]
+	if os.path.exists("/dev/spidev0.0") and {8, 9, 10, 11} & set(left + right):
+		input("SPI is enabled, so GPIO 8-11 belong to SPI - turn off dtparam=spi=on in config.txt and reboot, press enter to continue")
+		return
+	moves = [ # (name, left direction, right direction)
+		("Forward", LEFT_FORWARD, RIGHT_FORWARD),
+		("Reverse", -LEFT_FORWARD, -RIGHT_FORWARD),
+		("Spin left", -LEFT_FORWARD, RIGHT_FORWARD),
+		("Spin right", LEFT_FORWARD, -RIGHT_FORWARD),
+	]
+	secs = STEPS_PER_REV * 0.002
+	print(f"Each move is 1 wheel turn, about {secs:.0f} seconds. The robot should end up where it started.")
+	if not confirm("Robot on the floor with clear space in front, behind and around it?"):
+		return
+	try:
+		for name, ldir, rdir in moves:
+			print(f"{name}...")
+			run_steppers({left: ldir, right: rdir}, STEPS_PER_REV)
+			time.sleep(1)
+	except KeyboardInterrupt:
+		print("Stopped") # Ctrl+C stops the robot; coils are switched off by run_steppers
+	except Exception as e:
+		print(f"Drive failed - {e}")
+	input("Drive test done - if forward went backwards, flip LEFT_FORWARD and RIGHT_FORWARD; "
+		"if forward spun, flip one of them. Press enter to continue")
