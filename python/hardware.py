@@ -278,21 +278,8 @@ def test_bh1750(bus, addr):
 	hi, lo = i2c_read(addr, 2) # Result is 2 bytes, high byte first, in one read
 	return f"{((hi << 8) | lo) / 1.2:.1f} lux"
 
-def identify_5c(bus):
-	"""0x5C is the BH1750's alternative address, and also an LPS22/LPS25 pressure sensor address."""
-	try:
-		chip = {0xB1: "LPS22HB", 0xB3: "LPS22HH", 0xBD: "LPS25H"}.get(bus.read_byte_data(0x5C, 0x0F))
-	except OSError:
-		chip = None
-	if chip:
-		return f"{chip} pressure sensor"
-	try:
-		return "BH1750-compatible light sensor (ADDR pin high): " + test_bh1750(bus, 0x5C)
-	except OSError:
-		return "unknown device"
-
 def test_i2c_sensors():
-	"""Find and read each I2C sensor on bus 1: LSM6DSOX, LIS3MDL, BH1750, PA1010D GPS."""
+	"""Find and read each I2C sensor on bus 1: LSM6DSOX, LIS3MDL, 2 x BH1750, PA1010D GPS."""
 	if not os.path.exists("/dev/i2c-1"):
 		input("I2C is not enabled - run Hardware > I2C first, press enter to continue")
 		return
@@ -306,7 +293,8 @@ def test_i2c_sensors():
 	sensors = [ # (name, possible addresses, test)
 		("LSM6DSOX accel/gyro", (0x6A, 0x6B), test_lsm6dsox),
 		("LIS3MDL magnetometer", (0x1C, 0x1E), test_lis3mdl),
-		("BH1750 light", (0x23,), test_bh1750),
+		("BH1750 light 1", (0x23,), test_bh1750), # ADDR pin low
+		("BH1750 light 2", (0x5C,), test_bh1750), # ADDR pin high
 	]
 	bus = smbus.SMBus(1)
 	known = {0x10}
@@ -335,6 +323,62 @@ def test_i2c_sensors():
 	# Anything else on the bus
 	for a in found:
 		if a not in known:
-			print(f"{'Other device':22} 0x{a:02x}  {identify_5c(bus) if a == 0x5C else 'not identified'}")
+			print(f"{'Other device':22} 0x{a:02x}  not identified")
 	bus.close()
 	input(f"I2C sensor test {'done' if allok else 'done - some sensors missing or failed'}, press enter to continue")
+
+#---------------
+# Stepper motors - 28BYJ-48 through ULN2803A (GPIO high = coil on)
+#---------------
+# GPIO numbers in wire order orange, yellow, pink/purple, blue
+STEPPERS = {
+	"Drive L": (4, 18, 17, 27),
+	"Drive R": (10, 24, 22, 23),
+	"Drive T": (9, 25, 11, 8), # Turret, rotates horizontally on top
+}
+# Half-step sequence for orange, yellow, pink, blue: one coil, then two, round the four coils
+HALF_STEPS = [(1, 0, 0, 0), (1, 1, 0, 0), (0, 1, 0, 0), (0, 1, 1, 0), (0, 0, 1, 0), (0, 0, 1, 1), (0, 0, 0, 1), (1, 0, 0, 1)]
+STEPS_PER_REV = 4096 # Half steps per output shaft turn (64:1 gearbox)
+
+def run_stepper(pins, steps, delay=0.002):
+	"""Turn a stepper by steps half-steps (negative = reverse), then switch all coils off."""
+	from gpiozero import DigitalOutputDevice
+	coils = [DigitalOutputDevice(p) for p in pins]
+	try:
+		seq = HALF_STEPS if steps >= 0 else HALF_STEPS[::-1]
+		for i in range(abs(steps)):
+			for coil, on in zip(coils, seq[i % 8]):
+				coil.value = on
+			time.sleep(delay)
+	finally:
+		for coil in coils: # Coils left on get hot and waste power
+			coil.off()
+			coil.close()
+
+def test_steppers():
+	"""Turn each stepper 1/8 turn (45 degrees) forward and back so you can check direction and wiring."""
+	import importlib.util
+	if importlib.util.find_spec("gpiozero") is None:
+		input("python3-gpiozero not installed (sudo apt install python3-gpiozero), press enter to continue")
+		return
+	spi_pins = {8, 9, 10, 11}
+	if os.path.exists("/dev/spidev0.0") and any(spi_pins & set(p) for p in STEPPERS.values()):
+		input("SPI is enabled, so GPIO 8-11 belong to SPI - turn off dtparam=spi=on in config.txt and reboot, press enter to continue")
+		return
+	print("Each motor turns 1/8 turn forward, pauses, then turns back.")
+	if not confirm("Drive wheels will move - is the robot lifted off the surface?"):
+		return
+	steps = STEPS_PER_REV // 8
+	for name, pins in STEPPERS.items():
+		if not confirm(f"Test {name} (GPIO {', '.join(map(str, pins))})?"):
+			continue
+		try:
+			print(f"{name}: forward...")
+			run_stepper(pins, steps)
+			time.sleep(0.5)
+			print(f"{name}: back...")
+			run_stepper(pins, -steps)
+			print(f"{name}: done - did it turn smoothly both ways and return to where it started?")
+		except Exception as e:
+			print(f"{name}: failed - {e}")
+	input("Stepper test done, press enter to continue")
