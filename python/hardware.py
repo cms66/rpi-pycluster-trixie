@@ -293,8 +293,8 @@ def test_i2c_sensors():
 	sensors = [ # (name, possible addresses, test)
 		("LSM6DSOX accel/gyro", (0x6A, 0x6B), test_lsm6dsox),
 		("LIS3MDL magnetometer", (0x1C, 0x1E), test_lis3mdl),
-		("BH1750 light 1", (0x23,), test_bh1750), # ADDR pin low
-		("BH1750 light 2", (0x5C,), test_bh1750), # ADDR pin high
+		("BH1750 light front", (0x23,), test_bh1750), # ADDR pin low
+		("BH1750 light rear", (0x5C,), test_bh1750), # ADDR pin high
 	]
 	bus = smbus.SMBus(1)
 	known = {0x10}
@@ -372,8 +372,6 @@ def test_steppers():
 		input("SPI is enabled, so GPIO 8-11 belong to SPI - turn off dtparam=spi=on in config.txt and reboot, press enter to continue")
 		return
 	print("Each motor turns 1/8 turn forward, pauses, then turns back.")
-	if not confirm("Drive wheels will move - is the robot lifted off the surface?"):
-		return
 	steps = STEPS_PER_REV // 8
 	for name, pins in STEPPERS.items():
 		if not confirm(f"Test {name} (GPIO {', '.join(map(str, pins))})?"):
