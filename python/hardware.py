@@ -443,3 +443,124 @@ def test_drive():
 		print(f"Drive failed - {e}")
 	input("Drive test done - if forward went backwards, flip LEFT_FORWARD and RIGHT_FORWARD; "
 		"if forward spun, flip one of them. Press enter to continue")
+
+#---------------
+# Ultrasonic - 4x HC-SR04, one shared trigger, echoes through BSS138 level shifter (5V -> 3.3V)
+#---------------
+US_TRIGGER = 21
+US_ECHOES = {"0 Front": 6, "1 Right": 12, "2 Back": 19, "3 Left": 20}
+US_CM_PER_NS = 0.0000343 # Speed of sound, 343 m/s at about 20 C
+US_MAX_CM = 400 # HC-SR04 range; longer echoes mean nothing in range
+
+def open_gpiochip(lgpio):
+	"""Open the GPIO header chip (pinctrl-rp1 on Pi 5/CM5, pinctrl-bcm... on older Pis)."""
+	for n in range(16):
+		if not os.path.exists(f"/dev/gpiochip{n}"):
+			continue
+		h = lgpio.gpiochip_open(n)
+		if lgpio.gpio_get_chip_info(h)[3].startswith("pinctrl-"):
+			return h
+		lgpio.gpiochip_close(h)
+	raise RuntimeError("GPIO header chip (pinctrl-*) not found")
+
+class Ultrasonic:
+	"""All HC-SR04s fire together from the shared trigger; each echo pulse is timed by kernel edge timestamps."""
+	def __init__(self):
+		import lgpio
+		self.lg = lgpio
+		self.h = open_gpiochip(lgpio)
+		self.edges = {}
+		self.cbs = []
+		try:
+			lgpio.gpio_claim_output(self.h, US_TRIGGER, 0)
+			for pin in US_ECHOES.values():
+				lgpio.gpio_claim_alert(self.h, pin, lgpio.BOTH_EDGES)
+				self.cbs.append(lgpio.callback(self.h, pin, lgpio.BOTH_EDGES, self._edge))
+		except Exception:
+			self.close()
+			raise
+
+	def _edge(self, chip, gpio, level, tick):
+		self.edges.setdefault(gpio, []).append((level, tick))
+
+	def ping(self):
+		"""One trigger pulse. Returns {name: cm}, with None for no echo/out of range or 'stuck' if the echo was already high."""
+		lg, h = self.lg, self.h
+		stuck = {name for name, pin in US_ECHOES.items() if lg.gpio_read(h, pin)}
+		self.edges.clear()
+		lg.gpio_write(h, US_TRIGGER, 1)
+		time.sleep(0.00001) # 10 us trigger pulse (any longer is fine)
+		lg.gpio_write(h, US_TRIGGER, 0)
+		time.sleep(0.06) # Longest echo is about 38 ms
+		result = {}
+		for name, pin in US_ECHOES.items():
+			if name in stuck:
+				result[name] = "stuck"
+				continue
+			ev = self.edges.get(pin, [])
+			rise = next((t for lv, t in ev if lv == 1), None)
+			fall = next((t for lv, t in ev if lv == 0 and rise is not None and t > rise), None)
+			cm = (fall - rise) * US_CM_PER_NS / 2 if rise is not None and fall is not None else None
+			result[name] = cm if cm is not None and cm <= US_MAX_CM else None
+		return result
+
+	def close(self):
+		for cb in self.cbs:
+			cb.cancel()
+		for pin in [US_TRIGGER] + list(US_ECHOES.values()):
+			try:
+				self.lg.gpio_free(self.h, pin)
+			except Exception:
+				pass
+		self.lg.gpiochip_close(self.h)
+
+def test_ultrasonic(rounds=10):
+	"""Ping all four HC-SR04s together several times and show each distance, then a summary."""
+	import importlib.util
+	import statistics
+	if importlib.util.find_spec("lgpio") is None:
+		input("python3-lgpio not installed (sudo apt install python3-lgpio), press enter to continue")
+		return
+	names = list(US_ECHOES)
+	print(f"Trigger GPIO {US_TRIGGER}; echoes " + ", ".join(f"{n} GPIO {p}" for n, p in US_ECHOES.items()))
+	print("Put something 20-100 cm in front of each sensor to check it. Ctrl+C stops.")
+	try:
+		us = Ultrasonic()
+	except Exception as e:
+		input(f"Could not claim the GPIOs - {e} (in use by another program or overlay?), press enter to continue")
+		return
+	readings = {n: [] for n in names}
+	stuck = set()
+	try:
+		print("     " + "".join(f"{n:>12}" for n in names))
+		for i in range(rounds):
+			r = us.ping()
+			row = []
+			for n in names:
+				v = r[n]
+				if v == "stuck":
+					stuck.add(n)
+					row.append("stuck")
+				elif v is None:
+					row.append("--")
+				else:
+					readings[n].append(v)
+					row.append(f"{v:.1f} cm")
+			print(f"{i + 1:>4} " + "".join(f"{s:>12}" for s in row))
+			time.sleep(0.1)
+	except KeyboardInterrupt:
+		print("Stopped")
+	finally:
+		us.close()
+	print()
+	for n in names:
+		vals = readings[n]
+		if vals:
+			print(f"{n:10} median {statistics.median(vals):6.1f} cm  ({len(vals)} of {rounds} readings)")
+		elif n in stuck:
+			print(f"{n:10} echo stuck high - check echo wire GPIO {US_ECHOES[n]} and level shifter")
+		else:
+			print(f"{n:10} no echo - nothing in range, or check 5V/GND and echo wire GPIO {US_ECHOES[n]}")
+	if not any(readings.values()):
+		print(f"No sensor answered - check trigger wire GPIO {US_TRIGGER}, 5V supply and level shifter power (LV 3.3V, HV 5V)")
+	input("Ultrasonic test done, press enter to continue")
