@@ -645,20 +645,39 @@ def turn_top(degrees, delay=0.002):
 
 def run_steppers(motors, steps, delay=0.002):
 	"""Turn several steppers together, in lockstep, by steps half-steps.
-	motors = {pins: direction}, direction 1 or -1. All coils are switched off afterwards."""
-	from gpiozero import DigitalOutputDevice
-	coils = {pins: [DigitalOutputDevice(p) for p in pins] for pins in motors}
+	motors = {pins: direction}, direction 1 or -1. All coils are switched off afterwards.
+	Every coil pin of every motor is set in one lgpio group write per step, so the motors change together."""
+	import lgpio
+	h = open_gpiochip(lgpio)
+	pins = [p for motor in motors for p in motor] # One group: motor 1's four pins, then motor 2's...
+	claimed = False
 	try:
+		lgpio.group_claim_output(h, pins, [0] * len(pins))
+		claimed = True
+		start = time.monotonic()
 		for i in range(steps):
-			for pins, direction in motors.items():
-				for coil, on in zip(coils[pins], HALF_STEPS[(i * direction) % 8]):
-					coil.value = on
-			time.sleep(delay)
+			bits = 0
+			for m, direction in enumerate(motors.values()):
+				for c, on in enumerate(HALF_STEPS[(i * direction) % 8]):
+					bits |= on << (m * 4 + c) # Bit n = nth pin in the group
+			lgpio.group_write(h, pins[0], bits)
+			# Steady speed: wait until this step's time slot ends, however long the write took
+			wait = start + (i + 1) * delay - time.monotonic()
+			if wait > 0:
+				time.sleep(wait)
 	finally:
-		for group in coils.values(): # Coils left on get hot and waste power
-			for coil in group:
-				coil.off()
-				coil.close()
+		if claimed:
+			lgpio.group_write(h, pins[0], 0) # Coils left on get hot and waste power
+			lgpio.group_free(h, pins[0])
+		lgpio.gpiochip_close(h)
+
+def need_lgpio():
+	"""True if python3-lgpio is installed; otherwise say so."""
+	import importlib.util
+	if importlib.util.find_spec("lgpio") is None:
+		input("python3-lgpio not installed (sudo apt install python3-lgpio), press enter to continue")
+		return False
+	return True
 
 def run_stepper(pins, steps, delay=0.002):
 	"""Turn one stepper by steps half-steps (negative = reverse)."""
@@ -666,9 +685,7 @@ def run_stepper(pins, steps, delay=0.002):
 
 def test_steppers():
 	"""Turn each stepper 1/8 turn (45 degrees) forward and back so you can check direction and wiring."""
-	import importlib.util
-	if importlib.util.find_spec("gpiozero") is None:
-		input("python3-gpiozero not installed (sudo apt install python3-gpiozero), press enter to continue")
+	if not need_lgpio():
 		return
 	spi_pins = {8, 9, 10, 11}
 	if os.path.exists("/dev/spidev0.0") and any(spi_pins & set(p) for p in STEPPERS.values()):
@@ -708,9 +725,7 @@ RIGHT_FORWARD = -1
 
 def test_drive():
 	"""Drive forward 1 wheel turn, back 1 turn, spin left 1 turn, spin right 1 turn."""
-	import importlib.util
-	if importlib.util.find_spec("gpiozero") is None:
-		input("python3-gpiozero not installed (sudo apt install python3-gpiozero), press enter to continue")
+	if not need_lgpio():
 		return
 	left, right = STEPPERS["Drive L"], STEPPERS["Drive R"]
 	if os.path.exists("/dev/spidev0.0") and {8, 9, 10, 11} & set(left + right):
