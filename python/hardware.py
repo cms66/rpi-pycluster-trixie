@@ -339,6 +339,15 @@ STEPPERS = {
 # Half-step sequence for orange, yellow, pink, blue: one coil, then two, round the four coils
 HALF_STEPS = [(1, 0, 0, 0), (1, 1, 0, 0), (0, 1, 0, 0), (0, 1, 1, 0), (0, 0, 1, 0), (0, 0, 1, 1), (0, 0, 0, 1), (1, 0, 0, 1)]
 STEPS_PER_REV = 4096 # Half steps per output shaft turn (64:1 gearbox)
+# Top drive direction: positive steps turn it clockwise, viewed from above.
+# If clockwise turns go anticlockwise, change this to 1.
+TOP_CLOCKWISE = -1
+
+def turn_top(degrees, delay=0.002):
+	"""Turn the top drive by degrees: positive = clockwise from above, negative = anticlockwise."""
+	steps = round(abs(degrees) / 360 * STEPS_PER_REV)
+	direction = TOP_CLOCKWISE if degrees >= 0 else -TOP_CLOCKWISE
+	run_steppers({STEPPERS["Drive T"]: direction}, steps, delay)
 
 def run_steppers(motors, steps, delay=0.002):
 	"""Turn several steppers together, in lockstep, by steps half-steps.
@@ -377,6 +386,14 @@ def test_steppers():
 		if not confirm(f"Test {name} (GPIO {', '.join(map(str, pins))})?"):
 			continue
 		try:
+			if name == "Drive T":
+				print(f"{name}: clockwise (from above)...")
+				turn_top(45)
+				time.sleep(0.5)
+				print(f"{name}: back anticlockwise...")
+				turn_top(-45)
+				print(f"{name}: done - did it turn clockwise first, then return to where it started?")
+				continue
 			print(f"{name}: forward...")
 			run_stepper(pins, steps)
 			time.sleep(0.5)
