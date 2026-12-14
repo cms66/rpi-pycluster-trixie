@@ -51,6 +51,7 @@ mnuHardwareFull=[
 "Hailo-8 - Test#phdw.test_hailo()",
 "Hailo-8 - Camera demo#phdw.hailo_camera_demo()",
 "Camera - CSI#phdw.setup_cam_csi()",
+"Camera - Web stream#phdw.camera_web_stream()",
 "I2C#phdw.setup_i2c()",
 "I2C - Test sensors#phdw.test_i2c_sensors()",
 "Steppers - Test#phdw.test_steppers()",
