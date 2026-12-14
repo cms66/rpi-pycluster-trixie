@@ -1,9 +1,13 @@
 # Hardware functions
 import os
+import io
+import sys
 import fcntl
 import shlex
 import time
 import subprocess
+import contextlib
+from datetime import datetime
 import python.variables as pvar
 from python.utils import confirm, select_item, pip_to_shared
 
@@ -207,6 +211,47 @@ def setup_python_usb():
 	input(f"Python - USB setup {'done' if ok else 'FAILED'} ({msg}), press enter to continue")
 
 #---------------
+# Saving test results
+#---------------
+RESULTS_DIR = "/data/current"
+
+class Tee(io.TextIOBase):
+	"""Write to several streams at once, so output shows on screen and is kept."""
+	def __init__(self, *streams):
+		self.streams = streams
+	def write(self, s):
+		for st in self.streams:
+			st.write(s)
+		return len(s)
+	def flush(self):
+		for st in self.streams:
+			st.flush()
+
+def run_and_save(run, test_type):
+	"""Run a test that prints its results and returns a final message (None if it stopped early),
+	then offer to save what it printed to RESULTS_DIR/<test_type>_<timestamp>.txt."""
+	started = datetime.now()
+	buf = io.StringIO()
+	with contextlib.redirect_stdout(Tee(sys.stdout, buf)):
+		msg = run()
+	if msg is None:
+		return
+	print(msg)
+	path = os.path.join(RESULTS_DIR, f"{test_type}_{started:%Y%m%d_%H%M%S}.txt")
+	if confirm(f"Save results to {path}?"):
+		try:
+			with open(path, "w") as f:
+				f.write(f"Test: {test_type}\nHost: {pvar.hstname}\nStarted: {started:%Y-%m-%d %H:%M:%S}\n\n")
+				f.write(buf.getvalue())
+				f.write(msg + "\n")
+			if os.geteuid() == 0:
+				os.chown(path, pvar.usrid, pvar.usrid)
+			print(f"Saved {path}")
+		except OSError as e:
+			print(f"Could not save {path} - {e}")
+	input("Press enter to continue")
+
+#---------------
 # I2C sensor test (bus 1, GPIO 2/3)
 # Registers checked against Adafruit's CircuitPython drivers for each chip
 #---------------
@@ -278,7 +323,7 @@ def test_bh1750(bus, addr):
 	hi, lo = i2c_read(addr, 2) # Result is 2 bytes, high byte first, in one read
 	return f"{((hi << 8) | lo) / 1.2:.1f} lux"
 
-def test_i2c_sensors():
+def run_i2c_sensors():
 	"""Find and read each I2C sensor on bus 1: LSM6DSOX, LIS3MDL, 2 x BH1750, PA1010D GPS."""
 	if not os.path.exists("/dev/i2c-1"):
 		input("I2C is not enabled - run Hardware > I2C first, press enter to continue")
@@ -314,7 +359,8 @@ def test_i2c_sensors():
 	# GPS
 	if 0x10 in found:
 		try:
-			subprocess.run(["python3", "-c", GPS_CHECK], timeout=20)
+			r = subprocess.run(["python3", "-c", GPS_CHECK], timeout=20, capture_output=True, text=True)
+			print((r.stdout + r.stderr).rstrip()) # Printed here so saved results include it
 		except subprocess.TimeoutExpired:
 			print("GPS check timed out")
 	else:
@@ -325,7 +371,10 @@ def test_i2c_sensors():
 		if a not in known:
 			print(f"{'Other device':22} 0x{a:02x}  not identified")
 	bus.close()
-	input(f"I2C sensor test {'done' if allok else 'done - some sensors missing or failed'}, press enter to continue")
+	return f"I2C sensor test {'done' if allok else 'done - some sensors missing or failed'}"
+
+def test_i2c_sensors():
+	run_and_save(run_i2c_sensors, "i2c")
 
 #---------------
 # Stepper motors - 28BYJ-48 through ULN2803A (GPIO high = coil on)
@@ -514,7 +563,7 @@ class Ultrasonic:
 				pass
 		self.lg.gpiochip_close(self.h)
 
-def test_ultrasonic(rounds=10):
+def run_ultrasonic(rounds=10):
 	"""Ping all four HC-SR04s together several times and show each distance, then a summary."""
 	import importlib.util
 	import statistics
@@ -563,4 +612,7 @@ def test_ultrasonic(rounds=10):
 			print(f"{n:10} no echo - nothing in range, or check 5V/GND and echo wire GPIO {US_ECHOES[n]}")
 	if not any(readings.values()):
 		print(f"No sensor answered - check trigger wire GPIO {US_TRIGGER}, 5V supply and level shifter power (LV 3.3V, HV 5V)")
-	input("Ultrasonic test done, press enter to continue")
+	return "Ultrasonic test done"
+
+def test_ultrasonic():
+	run_and_save(run_ultrasonic, "hcsr04")
