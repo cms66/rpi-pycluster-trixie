@@ -324,33 +324,53 @@ CAMERA_PAGE = """<!DOCTYPE html>
 body{margin:0;background:#111;color:#ccc;font-family:sans-serif}
 header{padding:6px 10px;font-size:14px}
 #grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:6px;padding:6px}
-.tile{background:#000;border:1px solid #333;cursor:pointer}
-.tile.big{grid-column:1/-1}
+.tile{background:#000;border:1px solid #333;cursor:zoom-in}
 .tile p{margin:0;padding:4px 8px;font-size:13px;background:#222}
 .tile img{width:100%%;display:block;aspect-ratio:16/9;object-fit:contain}
 .tile .err{padding:20px;color:#e88;font-size:13px}
+#full{display:none;position:fixed;inset:0;background:#000;flex-direction:column;z-index:10}
+#full.on{display:flex}
+#full .bar{display:flex;align-items:center;gap:10px;padding:6px 10px;background:#222;font-size:14px}
+#full .bar span{flex:1}
+#full button{font-size:14px;padding:6px 14px;cursor:pointer}
+#full img{flex:1;min-height:0;width:100%%;object-fit:contain;cursor:zoom-out}
 </style></head><body>
-<header>Cameras - click a panel to enlarge or shrink it</header>
+<header>Cameras - click a panel to view it full window</header>
 <div id="grid"></div>
+<div id="full"><div class="bar"><span id="fulltitle"></span><button id="back">Back to tiles (Esc)</button></div><img id="fullimg" alt=""></div>
 <script>
 const hosts = [""].concat(%(hosts)s); // "" = this node
 const grid = document.getElementById("grid");
+const full = document.getElementById("full"), fullimg = document.getElementById("fullimg");
+function openFull(src, title) {
+	document.getElementById("fulltitle").textContent = title;
+	fullimg.src = src;
+	full.classList.add("on");
+}
+function closeFull() {
+	full.classList.remove("on");
+	fullimg.removeAttribute("src"); // Drop the extra stream connection
+}
+document.getElementById("back").onclick = closeFull;
+fullimg.onclick = closeFull;
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeFull(); });
 function addTile(base, host, c) {
 	const d = document.createElement("div");
+	const title = host + " - " + c.label + " (" + c.sensor + ") - " + c.mode;
 	d.className = "tile";
 	d.innerHTML = "<p></p>";
-	d.querySelector("p").textContent = host + " - " + c.label + " (" + c.sensor + ") - " + c.mode;
+	d.querySelector("p").textContent = title;
 	if (c.ok) {
 		const img = document.createElement("img");
 		img.src = base + "/cam/" + c.id + ".mjpg";
 		d.appendChild(img);
+		d.onclick = () => openFull(img.src, title);
 	} else {
 		const e = document.createElement("div");
 		e.className = "err";
 		e.textContent = c.mode;
 		d.appendChild(e);
 	}
-	d.onclick = () => d.classList.toggle("big");
 	grid.appendChild(d);
 }
 hosts.forEach(h => {
@@ -403,7 +423,8 @@ def camera_web_stream(cams, ppfile, demo):
 				self.send_body("text/html", page)
 			elif self.path == "/cameras.json":
 				info = {"host": pvar.hstname, "cameras": [{"id": i, "label": s.cam["label"], "sensor": s.cam["sensor"],
-					"mode": s.status, "ok": s.running()} for i, s in streams.items()]}
+					"mode": s.status if s.running() or s.status.startswith(("stopped", "failed")) else "stopped",
+					"ok": s.running()} for i, s in streams.items()]}
 				self.send_body("application/json", json.dumps(info).encode())
 			elif self.path.startswith("/cam/") and self.path.endswith(".mjpg") and self.path[5:-5] in streams:
 				s = streams[self.path[5:-5]]
