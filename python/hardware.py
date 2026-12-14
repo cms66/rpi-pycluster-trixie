@@ -254,16 +254,21 @@ class CameraStream:
 		self.frame, self.n = None, 0
 		self.proc, self.log = None, None
 		self.status = "starting"
+		self.logpath = f"/tmp/camera_{cam['id']}.log"
+		open(self.logpath, "w").close()
 
 	def start(self, ppfile=None):
 		import threading
-		import tempfile
 		cam = self.cam
 		cmd = ["rpicam-vid", "-t", "0", "-n", "--camera", str(cam["index"]), "--rotation", str(cam["rotation"]),
 			"--codec", "mjpeg", "-q", "80", "--width", "1280", "--height", "720", "--framerate", "15", "-o", "-"]
 		if ppfile:
 			cmd += ["--post-process-file", ppfile]
-		self.log = tempfile.TemporaryFile()
+		if self.log:
+			self.log.close()
+		self.log = open(self.logpath, "ab") # Kept after the stream stops, for checking errors
+		self.log.write(f"\n=== {datetime.now():%H:%M:%S} {' '.join(cmd)}\n".encode())
+		self.log.flush()
 		self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=self.log)
 		threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
 
@@ -289,9 +294,14 @@ class CameraStream:
 	def running(self):
 		return self.proc is not None and self.proc.poll() is None
 
+	def log_lines(self):
+		"""Lines rpicam-vid wrote since the last start."""
+		with open(self.logpath, errors="replace") as f:
+			text = f.read()
+		return [l for l in text.rsplit("\n=== ", 1)[-1].splitlines()[1:] if l.strip()]
+
 	def last_error(self):
-		self.log.seek(0)
-		lines = [l for l in self.log.read().decode(errors="replace").splitlines() if l.strip()]
+		lines = self.log_lines()
 		return next((l for l in reversed(lines) if "ERROR" in l.upper()), lines[-1] if lines else "no output")
 
 	def stop(self):
@@ -442,7 +452,9 @@ def camera_web_stream(cams, ppfile, demo):
 				if not s.running() and i not in reported:
 					reported.add(i)
 					s.status = f"stopped: {s.last_error()}"
-					print(f"{s.cam['label']} stopped - {s.last_error()}")
+					print(f"{s.cam['label']} stopped (exit code {s.proc.returncode}) at {datetime.now():%H:%M:%S}, last output:")
+					print("\n".join("  " + l for l in s.log_lines()[-15:]))
+					print(f"  Full log: {s.logpath}")
 			time.sleep(0.5)
 		print("All cameras stopped")
 	except KeyboardInterrupt:
