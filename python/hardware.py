@@ -332,8 +332,8 @@ def test_i2c_sensors():
 #---------------
 # GPIO numbers in wire order orange, yellow, pink/purple, blue
 STEPPERS = {
-	"Drive L": (10, 24, 22, 23),
-	"Drive R": (4, 18, 17, 27),
+	"Drive L": (4, 18, 17, 27),
+	"Drive R": (10, 24, 22, 23),
 	"Drive T": (9, 25, 11, 8), # Turret, rotates horizontally on top
 }
 # Half-step sequence for orange, yellow, pink, blue: one coil, then two, round the four coils
