@@ -162,6 +162,190 @@ def test_hailo():
 	run_and_save(run_hailo_test, "hailo")
 
 #---------------
+# Hailo-8 camera demo - live object detection etc. on a CSI camera
+#---------------
+HAILO_ASSETS = "/usr/share/rpi-camera-assets" # Post-processing JSON files from rpicam-apps/hailo-all
+DT_SYMBOLS = "/proc/device-tree/__symbols__"
+STREAM_PORT = 8000
+CAM_PORTS = {"Front (CAM/DISP0)": "0", "Rear (CAM/DISP1)": "1"}
+
+def list_rpicams():
+	"""Cameras libcamera can see, as (index, sensor, device tree path)."""
+	import re
+	out = subprocess.run(["rpicam-hello", "--list-cameras"], capture_output=True, text=True).stdout
+	return [(int(m[1]), m[2], m[3]) for m in re.finditer(r"^\s*(\d+)\s*:\s*(\S+).*?\((/\S+)\)", out, re.M)]
+
+def camera_on_port(port, cams):
+	"""Find the camera on CAM/DISP<port> by matching its I2C bus in the device tree."""
+	try:
+		with open(f"{DT_SYMBOLS}/i2c_csi_dsi{port}") as f:
+			node = f.read().strip("\0\n ").rsplit("/", 1)[-1] # e.g. i2c@88000
+	except OSError:
+		return None
+	return next(((i, sensor) for i, sensor, path in cams if f"/{node}/" in path), None)
+
+def hailo_camera_demo():
+	"""Run a Hailo post-processing demo on the front or rear camera, as text or a web stream."""
+	if not os.path.exists("/dev/hailo0"):
+		input("Hailo device not found (/dev/hailo0) - run Hailo-8 - Install / Test first, press enter to continue")
+		return
+	models = sorted(f for f in os.listdir(HAILO_ASSETS) if f.startswith("hailo_") and f.endswith(".json")) \
+		if os.path.isdir(HAILO_ASSETS) else []
+	if not models:
+		input(f"No Hailo demo files in {HAILO_ASSETS} - install hailo-all and rpicam-apps, press enter to continue")
+		return
+	cams = list_rpicams()
+	if not cams:
+		input("No cameras detected - check Hardware > Camera - CSI, press enter to continue")
+		return
+	which = select_item(list(CAM_PORTS), "camera")
+	if which is None:
+		return
+	found = camera_on_port(CAM_PORTS[which], cams)
+	if found is None:
+		print(f"Could not tell which camera is on {which}. Cameras detected:")
+		sel = select_item([f"{i}: {sensor}  {path}" for i, sensor, path in cams], "camera")
+		if sel is None:
+			return
+		found = (int(sel.split(":")[0]), sel.split()[1])
+	index, sensor = found
+	names = [m[len("hailo_"):-len(".json")] for m in models]
+	default = "yolov8_inference" if "yolov8_inference" in names else names[0]
+	print(f"Demos (yolov8_inference = object detection, pose = body points, segmentation = outlines). Usual: {default}")
+	name = select_item(names, "demo")
+	if name is None:
+		return
+	ppfile = os.path.join(HAILO_ASSETS, f"hailo_{name}.json")
+	modes = ["Text only - detections printed here", f"Web stream - view in a browser on port {STREAM_PORT}"]
+	mode = select_item(modes, "output")
+	if mode is None:
+		return
+	print(f"Camera {index} ({sensor}) on {which}, demo {name}")
+	if mode == modes[0]:
+		cmd = ["rpicam-hello", "-t", "0", "-n", "-v", "2", "--camera", str(index), "--post-process-file", ppfile]
+		if "segmentation" in name:
+			cmd += ["--framerate", "20"]
+		print("Ctrl+C stops")
+		try:
+			subprocess.run(cmd)
+		except KeyboardInterrupt:
+			pass
+		input("Hailo camera demo stopped, press enter to continue")
+	else:
+		hailo_web_stream(index, ppfile, f"{which} - {name}")
+
+def hailo_web_stream(index, ppfile, title):
+	"""Stream the camera with the Hailo overlays drawn on as MJPEG to a browser, until Ctrl+C."""
+	import threading
+	import tempfile
+	from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+	latest = {"frame": None, "n": 0}
+	cond = threading.Condition()
+	page = (f"<html><head><title>{pvar.hstname} {title}</title></head>"
+		f"<body style='margin:0;background:#000;color:#ccc;font-family:sans-serif'>"
+		f"<p style='margin:6px'>{pvar.hstname} - {title}</p>"
+		f"<img src='/stream.mjpg' style='width:100%;max-width:1280px'></body></html>").encode()
+
+	class Handler(BaseHTTPRequestHandler):
+		def log_message(self, *args): # Keep the menu screen quiet
+			pass
+		def do_GET(self):
+			if self.path == "/":
+				self.send_response(200)
+				self.send_header("Content-Type", "text/html")
+				self.send_header("Content-Length", str(len(page)))
+				self.end_headers()
+				self.wfile.write(page)
+			elif self.path == "/stream.mjpg":
+				self.send_response(200)
+				self.send_header("Cache-Control", "no-cache")
+				self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+				self.end_headers()
+				seen = 0
+				try:
+					while True:
+						with cond:
+							cond.wait_for(lambda: latest["n"] != seen, timeout=5)
+							frame, seen = latest["frame"], latest["n"]
+						if frame is None:
+							continue
+						self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+							+ str(len(frame)).encode() + b"\r\n\r\n" + frame + b"\r\n")
+				except (BrokenPipeError, ConnectionResetError):
+					pass # Browser closed
+			else:
+				self.send_error(404)
+
+	def read_frames(proc):
+		"""rpicam-vid --codec mjpeg writes JPEGs back to back; split them and keep the newest."""
+		buf = b""
+		while True:
+			chunk = proc.stdout.read1(65536) if hasattr(proc.stdout, "read1") else proc.stdout.read(65536)
+			if not chunk:
+				break
+			buf += chunk
+			while True:
+				start = buf.find(b"\xff\xd8")
+				end = buf.find(b"\xff\xd9", start + 2) if start >= 0 else -1
+				if end < 0:
+					buf = buf[start:] if start > 0 else buf
+					break
+				with cond:
+					latest["frame"] = buf[start:end + 2]
+					latest["n"] += 1
+					cond.notify_all()
+				buf = buf[end + 2:]
+
+	# Open the port in the firewall for the local subnet while streaming (only if ufw is active)
+	added_rule = None
+	subnet = pvar.arrconf.get("subnet", "")
+	ufw = subprocess.run(["ufw", "status"], capture_output=True, text=True) if os.path.exists("/usr/sbin/ufw") else None
+	if ufw and "Status: active" in ufw.stdout and subnet:
+		rule = ["from", subnet, "to", "any", "port", str(STREAM_PORT), "proto", "tcp"]
+		r = subprocess.run(["ufw", "allow"] + rule, capture_output=True, text=True)
+		if "Rule added" in r.stdout:
+			added_rule = rule
+	log = tempfile.TemporaryFile()
+	cmd = ["rpicam-vid", "-t", "0", "-n", "--camera", str(index), "--codec", "mjpeg", "-q", "80",
+		"--width", "1280", "--height", "720", "--framerate", "15", "--post-process-file", ppfile, "-o", "-"]
+	proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log)
+	server = None
+	try:
+		server = ThreadingHTTPServer(("", STREAM_PORT), Handler)
+		server.daemon_threads = True
+		threading.Thread(target=read_frames, args=(proc,), daemon=True).start()
+		threading.Thread(target=server.serve_forever, daemon=True).start()
+		ips = subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.split()
+		ip = next((a for a in ips if "." in a), pvar.hstname)
+		print(f"Streaming - open http://{ip}:{STREAM_PORT}/  (or http://{pvar.hstname}.local:{STREAM_PORT}/)")
+		print("Ctrl+C stops")
+		while proc.poll() is None:
+			time.sleep(0.5)
+		print("Camera stopped unexpectedly:")
+	except KeyboardInterrupt:
+		print("Stopped")
+	except OSError as e:
+		print(f"Could not start web server on port {STREAM_PORT} - {e}")
+	finally:
+		if server:
+			server.shutdown()
+			server.server_close()
+		if proc.poll() is None:
+			proc.terminate()
+			try:
+				proc.wait(timeout=5)
+			except subprocess.TimeoutExpired:
+				proc.kill()
+		if proc.returncode not in (0, -15, None) and proc.returncode != 143:
+			log.seek(0)
+			tail = log.read().decode(errors="replace").strip().splitlines()[-10:]
+			print("\n".join("  " + l for l in tail))
+		log.close()
+		if added_rule:
+			subprocess.run(["ufw", "delete", "allow"] + added_rule, capture_output=True)
+	input("Hailo web stream stopped, press enter to continue")
+
+#---------------
 # CSI cameras
 #---------------
 CAM_BLOCK = "# Compute Module cameras - set by setup menu"
