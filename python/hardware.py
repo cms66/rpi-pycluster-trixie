@@ -168,6 +168,8 @@ HAILO_ASSETS = "/usr/share/rpi-camera-assets" # Post-processing JSON files from 
 DT_SYMBOLS = "/proc/device-tree/__symbols__"
 STREAM_PORT = 8000
 CAM_PORTS = {"Front (CAM/DISP0)": "0", "Rear (CAM/DISP1)": "1"}
+# Image rotation per connector (0 or 180) - both cameras are mounted upside down
+CAM_ROTATION = {"0": 180, "1": 180}
 
 def list_rpicams():
 	"""Cameras libcamera can see, as (index, sensor, device tree path)."""
@@ -209,6 +211,7 @@ def hailo_camera_demo():
 			return
 		found = (int(sel.split(":")[0]), sel.split()[1])
 	index, sensor = found
+	rotation = ["--rotation", str(CAM_ROTATION.get(CAM_PORTS[which], 0))]
 	names = [m[len("hailo_"):-len(".json")] for m in models]
 	default = "yolov8_inference" if "yolov8_inference" in names else names[0]
 	print(f"Demos (yolov8_inference = object detection, pose = body points, segmentation = outlines). Usual: {default}")
@@ -222,7 +225,7 @@ def hailo_camera_demo():
 		return
 	print(f"Camera {index} ({sensor}) on {which}, demo {name}")
 	if mode == modes[0]:
-		cmd = ["rpicam-hello", "-t", "0", "-n", "-v", "2", "--camera", str(index), "--post-process-file", ppfile]
+		cmd = ["rpicam-hello", "-t", "0", "-n", "-v", "2", "--camera", str(index)] + rotation + ["--post-process-file", ppfile]
 		if "segmentation" in name:
 			cmd += ["--framerate", "20"]
 		print("Ctrl+C stops")
@@ -232,9 +235,9 @@ def hailo_camera_demo():
 			pass
 		input("Hailo camera demo stopped, press enter to continue")
 	else:
-		hailo_web_stream(index, ppfile, f"{which} - {name}")
+		hailo_web_stream(index, ppfile, f"{which} - {name}", rotation)
 
-def hailo_web_stream(index, ppfile, title):
+def hailo_web_stream(index, ppfile, title, rotation=()):
 	"""Stream the camera with the Hailo overlays drawn on as MJPEG to a browser, until Ctrl+C."""
 	import threading
 	import tempfile
@@ -306,7 +309,7 @@ def hailo_web_stream(index, ppfile, title):
 		if "Rule added" in r.stdout:
 			added_rule = rule
 	log = tempfile.TemporaryFile()
-	cmd = ["rpicam-vid", "-t", "0", "-n", "--camera", str(index), "--codec", "mjpeg", "-q", "80",
+	cmd = ["rpicam-vid", "-t", "0", "-n", "--camera", str(index)] + list(rotation) + ["--codec", "mjpeg", "-q", "80",
 		"--width", "1280", "--height", "720", "--framerate", "15", "--post-process-file", ppfile, "-o", "-"]
 	proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log)
 	server = None
