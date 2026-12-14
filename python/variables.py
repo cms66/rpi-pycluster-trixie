@@ -47,6 +47,8 @@ mnuHardwareFull=[
 "Setup - Hardware menu#",
 "PCIe - Enable Gen 3#phdw.setup_pcie()",
 "PCIe - Set Gen 2 (default)#phdw.set_pcie_gen2()",
+"Hailo-8 - Install#phdw.setup_hailo()",
+"Hailo-8 - Test#phdw.test_hailo()",
 "Camera - CSI#phdw.setup_cam_csi()",
 "I2C#phdw.setup_i2c()",
 "I2C - Test sensors#phdw.test_i2c_sensors()",

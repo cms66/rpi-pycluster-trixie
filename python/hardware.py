@@ -58,6 +58,110 @@ def set_pcie_gen2():
 	input("PCIe set to Gen 2 (reboot required), press enter to continue")
 
 #---------------
+# Hailo-8 / Hailo-8L AI accelerator (M.2 module on PCIe, Pi 5 / CM5 only)
+#---------------
+HAILO_VENDOR = "0x1e60" # Hailo Technologies PCI vendor ID
+
+def hailo_pci_devices():
+	"""Return sysfs paths of Hailo devices on the PCIe bus."""
+	base = "/sys/bus/pci/devices"
+	found = []
+	for dev in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+		try:
+			with open(os.path.join(base, dev, "vendor")) as f:
+				if f.read().strip() == HAILO_VENDOR:
+					found.append(os.path.join(base, dev))
+		except OSError:
+			pass
+	return found
+
+def read_sys(path):
+	try:
+		with open(path) as f:
+			return f.read().strip()
+	except OSError:
+		return "?"
+
+def pkg_version(pkg):
+	r = subprocess.run(["dpkg-query", "-W", "-f", "${Version}", pkg], capture_output=True, text=True)
+	return r.stdout.strip() if r.returncode == 0 else None
+
+def setup_hailo():
+	"""Install the Hailo-8/8L driver, firmware and runtime (hailo-all) on Trixie."""
+	if not is_pi5():
+		input("Hailo AI accelerators need a Pi 5 / CM5, press enter to continue")
+		return
+	if pkg_version("hailo-h10-all"):
+		input("hailo-h10-all (Hailo-10H) is installed and can't coexist with hailo-all - remove it first, press enter to continue")
+		return
+	if not hailo_pci_devices():
+		print("No Hailo device found on PCIe - check the module is seated, the ribbon/FPC cable and that PCIe is enabled.")
+		if not confirm("Install the Hailo software anyway?"):
+			return
+	if "dtparam=pciex1_gen=3" not in [l.strip() for l in read_bootconfig()] and \
+		confirm("PCIe is at Gen 2 - Raspberry Pi recommends Gen 3 for the Hailo module. Enable Gen 3?"):
+		lines = read_bootconfig()
+		if "dtparam=pciex1" not in [l.strip() for l in lines]:
+			lines.append("dtparam=pciex1")
+		lines.append("dtparam=pciex1_gen=3")
+		write_bootconfig(lines)
+		print("PCIe Gen 3 enabled")
+	# DKMS builds the driver for the running kernel, so it needs that kernel's headers
+	kernel = os.uname().release
+	subprocess.run(["apt-get", "update"])
+	ok = subprocess.run(["apt-get", "-y", "install", "dkms"]).returncode == 0
+	ok = ok and subprocess.run(["apt-get", "-y", "install", "hailo-all"]).returncode == 0
+	if not ok:
+		input("Hailo install failed - see the errors above, press enter to continue")
+		return
+	if not os.path.exists(f"/lib/modules/{kernel}/build"):
+		input(f"Kernel headers for the running kernel ({kernel}) are missing, so the Hailo driver could not be built. "
+			"Run apt full-upgrade, reboot, then run this again. Press enter to continue")
+		return
+	input("Hailo-8 software installed - reboot, then run Hailo-8 - Test. Press enter to continue")
+
+def run_hailo_test():
+	"""Check the Hailo module is seen on PCIe, the driver and firmware loaded, and versions match."""
+	devs = hailo_pci_devices()
+	if not devs:
+		print("PCIe: no Hailo device found - check the module is seated, the cable, and dtparam=pciex1 in config.txt")
+	for d in devs:
+		dev = os.path.basename(d)
+		speed = read_sys(f"{d}/current_link_speed")
+		gen = {"2.5": "Gen 1", "5.0": "Gen 2", "8.0": "Gen 3"}.get(speed.split()[0], "")
+		print(f"PCIe: Hailo at {dev}, device {read_sys(f'{d}/device')}, link {speed} ({gen}) x{read_sys(f'{d}/current_link_width')}")
+	# Driver and versions
+	drv = read_sys("/sys/module/hailo_pci/version") if os.path.isdir("/sys/module/hailo_pci") else None
+	lib = pkg_version("hailort")
+	print(f"Driver: hailo_pci {'loaded, version ' + drv if drv else 'NOT loaded'}")
+	print(f"Library: hailort {lib or 'NOT installed'}")
+	print(f"Device node: {'/dev/hailo0 present' if os.path.exists('/dev/hailo0') else '/dev/hailo0 missing'}")
+	if drv and lib and drv != "?" and not lib.startswith(drv):
+		print("Driver and library versions differ - an old driver may be loading; run apt full-upgrade and reboot")
+	# Kernel log
+	r = subprocess.run(["dmesg"], capture_output=True, text=True)
+	lines = [l for l in r.stdout.splitlines() if "hailo" in l.lower()]
+	print("Kernel log (last Hailo lines):")
+	for l in lines[-8:] or ["  none"]:
+		print("  " + l)
+	# Firmware identify
+	ok = False
+	if subprocess.run(["which", "hailortcli"], capture_output=True).returncode != 0:
+		print("hailortcli not found - run Hailo-8 - Install first")
+	else:
+		try:
+			r = subprocess.run(["hailortcli", "fw-control", "identify"], capture_output=True, text=True, timeout=30)
+			print("hailortcli fw-control identify:")
+			print((r.stdout + r.stderr).rstrip())
+			ok = r.returncode == 0
+		except subprocess.TimeoutExpired:
+			print("hailortcli timed out")
+	return "Hailo test done" if ok else "Hailo test done - device not responding, see above"
+
+def test_hailo():
+	run_and_save(run_hailo_test, "hailo")
+
+#---------------
 # CSI cameras
 #---------------
 CAM_BLOCK = "# Compute Module cameras - set by setup menu"
