@@ -167,9 +167,16 @@ def test_hailo():
 HAILO_ASSETS = "/usr/share/rpi-camera-assets" # Post-processing JSON files from rpicam-apps/hailo-all
 DT_SYMBOLS = "/proc/device-tree/__symbols__"
 STREAM_PORT = 8000
-CAM_PORTS = {"Front (CAM/DISP0)": "0", "Rear (CAM/DISP1)": "1"}
-# Image rotation per connector (0 or 180) - both cameras are mounted upside down
-CAM_ROTATION = {"0": 180, "1": 180}
+CAM_PORTS = ("0", "1") # CAM/DISP0 and CAM/DISP1 connectors
+
+def camera_port_settings(port):
+	"""Name and rotation for the camera on CAM/DISP<port>, from this node's custom.conf, e.g.
+	camport0=("Front" 180)  - name shown on the web page, rotation 0 or 180 (180 = mounted upside down).
+	Default: no name, no rotation."""
+	vals = shlex.split(pvar.arrconf.get(f"camport{port}", "").strip().strip("()"))
+	name = vals[0] if vals else ""
+	rotation = 180 if len(vals) > 1 and vals[1].strip() == "180" else 0
+	return name, rotation
 
 def list_rpicams():
 	"""Cameras libcamera can see, as (index, sensor, device tree path)."""
@@ -187,15 +194,17 @@ def camera_on_port(port, cams):
 	return next(((i, sensor) for i, sensor, path in cams if f"/{node}/" in path), None)
 
 def hailo_cameras():
-	"""Detected cameras as dicts: id, label, index, sensor, rotation. Front/rear are found by connector."""
+	"""Detected cameras as dicts: id, label, index, sensor, path, rotation.
+	Cameras are found by connector; names and rotation come from camport0/camport1 in custom.conf."""
 	cams = list_rpicams()
 	out, used = [], set()
-	for label, port in CAM_PORTS.items():
+	for port in CAM_PORTS:
 		found = camera_on_port(port, cams)
 		if found:
+			name, rotation = camera_port_settings(port)
 			path = next(p for i, _, p in cams if i == found[0])
-			out.append({"id": label.split()[0].lower(), "label": label, "index": found[0], "sensor": found[1],
-				"path": path, "rotation": CAM_ROTATION.get(port, 0)})
+			out.append({"id": f"port{port}", "label": f"{name} (CAM/DISP{port})" if name else f"CAM/DISP{port}",
+				"index": found[0], "sensor": found[1], "path": path, "rotation": rotation})
 			used.add(found[0])
 	for i, sensor, path in cams: # Anything not matched to a connector (e.g. USB camera)
 		if i not in used:
