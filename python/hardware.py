@@ -186,8 +186,23 @@ def camera_on_port(port, cams):
 		return None
 	return next(((i, sensor) for i, sensor, path in cams if f"/{node}/" in path), None)
 
+def hailo_cameras():
+	"""Detected cameras as dicts: id, label, index, sensor, rotation. Front/rear are found by connector."""
+	cams = list_rpicams()
+	out, used = [], set()
+	for label, port in CAM_PORTS.items():
+		found = camera_on_port(port, cams)
+		if found:
+			out.append({"id": label.split()[0].lower(), "label": label, "index": found[0], "sensor": found[1],
+				"rotation": CAM_ROTATION.get(port, 0)})
+			used.add(found[0])
+	for i, sensor, path in cams: # Anything not matched to a connector (e.g. USB camera)
+		if i not in used:
+			out.append({"id": f"cam{i}", "label": f"Camera {i}", "index": i, "sensor": sensor, "rotation": 0})
+	return out
+
 def hailo_camera_demo():
-	"""Run a Hailo post-processing demo on the front or rear camera, as text or a web stream."""
+	"""Run a Hailo post-processing demo: one camera as text, or every camera as a web page of tiles."""
 	if not os.path.exists("/dev/hailo0"):
 		input("Hailo device not found (/dev/hailo0) - run Hailo-8 - Install / Test first, press enter to continue")
 		return
@@ -196,22 +211,10 @@ def hailo_camera_demo():
 	if not models:
 		input(f"No Hailo demo files in {HAILO_ASSETS} - install hailo-all and rpicam-apps, press enter to continue")
 		return
-	cams = list_rpicams()
+	cams = hailo_cameras()
 	if not cams:
 		input("No cameras detected - check Hardware > Camera - CSI, press enter to continue")
 		return
-	which = select_item(list(CAM_PORTS), "camera")
-	if which is None:
-		return
-	found = camera_on_port(CAM_PORTS[which], cams)
-	if found is None:
-		print(f"Could not tell which camera is on {which}. Cameras detected:")
-		sel = select_item([f"{i}: {sensor}  {path}" for i, sensor, path in cams], "camera")
-		if sel is None:
-			return
-		found = (int(sel.split(":")[0]), sel.split()[1])
-	index, sensor = found
-	rotation = ["--rotation", str(CAM_ROTATION.get(CAM_PORTS[which], 0))]
 	names = [m[len("hailo_"):-len(".json")] for m in models]
 	default = "yolov8_inference" if "yolov8_inference" in names else names[0]
 	print(f"Demos (yolov8_inference = object detection, pose = body points, segmentation = outlines). Usual: {default}")
@@ -219,71 +222,56 @@ def hailo_camera_demo():
 	if name is None:
 		return
 	ppfile = os.path.join(HAILO_ASSETS, f"hailo_{name}.json")
-	modes = ["Text only - detections printed here", f"Web stream - view in a browser on port {STREAM_PORT}"]
+	modes = ["Text only - one camera, detections printed here",
+		f"Web stream - all cameras, each in its own panel (port {STREAM_PORT})"]
 	mode = select_item(modes, "output")
 	if mode is None:
 		return
-	print(f"Camera {index} ({sensor}) on {which}, demo {name}")
-	if mode == modes[0]:
-		cmd = ["rpicam-hello", "-t", "0", "-n", "-v", "2", "--camera", str(index)] + rotation + ["--post-process-file", ppfile]
-		if "segmentation" in name:
-			cmd += ["--framerate", "20"]
-		print("Ctrl+C stops")
-		try:
-			subprocess.run(cmd)
-		except KeyboardInterrupt:
-			pass
-		input("Hailo camera demo stopped, press enter to continue")
-	else:
-		hailo_web_stream(index, ppfile, f"{which} - {name}", rotation)
+	if mode == modes[1]:
+		camera_web_stream(cams, ppfile, name)
+		return
+	sel = select_item([f"{c['label']} - {c['sensor']}" for c in cams], "camera")
+	if sel is None:
+		return
+	cam = next(c for c in cams if sel.startswith(c["label"] + " - "))
+	cmd = ["rpicam-hello", "-t", "0", "-n", "-v", "2", "--camera", str(cam["index"]),
+		"--rotation", str(cam["rotation"]), "--post-process-file", ppfile]
+	if "segmentation" in name:
+		cmd += ["--framerate", "20"]
+	print(f"Camera {cam['index']} ({cam['sensor']}) on {cam['label']}, demo {name}. Ctrl+C stops")
+	try:
+		subprocess.run(cmd)
+	except KeyboardInterrupt:
+		pass
+	input("Hailo camera demo stopped, press enter to continue")
 
-def hailo_web_stream(index, ppfile, title, rotation=()):
-	"""Stream the camera with the Hailo overlays drawn on as MJPEG to a browser, until Ctrl+C."""
-	import threading
-	import tempfile
-	from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-	latest = {"frame": None, "n": 0}
-	cond = threading.Condition()
-	page = (f"<html><head><title>{pvar.hstname} {title}</title></head>"
-		f"<body style='margin:0;background:#000;color:#ccc;font-family:sans-serif'>"
-		f"<p style='margin:6px'>{pvar.hstname} - {title}</p>"
-		f"<img src='/stream.mjpg' style='width:100%;max-width:1280px'></body></html>").encode()
+class CameraStream:
+	"""One camera running rpicam-vid as MJPEG, with the newest frame kept for any number of viewers."""
+	def __init__(self, cam):
+		import threading
+		self.cam = cam
+		self.cond = threading.Condition()
+		self.frame, self.n = None, 0
+		self.proc, self.log = None, None
+		self.status = "starting"
 
-	class Handler(BaseHTTPRequestHandler):
-		def log_message(self, *args): # Keep the menu screen quiet
-			pass
-		def do_GET(self):
-			if self.path == "/":
-				self.send_response(200)
-				self.send_header("Content-Type", "text/html")
-				self.send_header("Content-Length", str(len(page)))
-				self.end_headers()
-				self.wfile.write(page)
-			elif self.path == "/stream.mjpg":
-				self.send_response(200)
-				self.send_header("Cache-Control", "no-cache")
-				self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
-				self.end_headers()
-				seen = 0
-				try:
-					while True:
-						with cond:
-							cond.wait_for(lambda: latest["n"] != seen, timeout=5)
-							frame, seen = latest["frame"], latest["n"]
-						if frame is None:
-							continue
-						self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
-							+ str(len(frame)).encode() + b"\r\n\r\n" + frame + b"\r\n")
-				except (BrokenPipeError, ConnectionResetError):
-					pass # Browser closed
-			else:
-				self.send_error(404)
+	def start(self, ppfile=None):
+		import threading
+		import tempfile
+		cam = self.cam
+		cmd = ["rpicam-vid", "-t", "0", "-n", "--camera", str(cam["index"]), "--rotation", str(cam["rotation"]),
+			"--codec", "mjpeg", "-q", "80", "--width", "1280", "--height", "720", "--framerate", "15", "-o", "-"]
+		if ppfile:
+			cmd += ["--post-process-file", ppfile]
+		self.log = tempfile.TemporaryFile()
+		self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=self.log)
+		threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
 
-	def read_frames(proc):
+	def _read(self, proc):
 		"""rpicam-vid --codec mjpeg writes JPEGs back to back; split them and keep the newest."""
 		buf = b""
 		while True:
-			chunk = proc.stdout.read1(65536) if hasattr(proc.stdout, "read1") else proc.stdout.read(65536)
+			chunk = proc.stdout.read1(65536)
 			if not chunk:
 				break
 			buf += chunk
@@ -293,11 +281,140 @@ def hailo_web_stream(index, ppfile, title, rotation=()):
 				if end < 0:
 					buf = buf[start:] if start > 0 else buf
 					break
-				with cond:
-					latest["frame"] = buf[start:end + 2]
-					latest["n"] += 1
-					cond.notify_all()
+				with self.cond:
+					self.frame, self.n = buf[start:end + 2], self.n + 1
+					self.cond.notify_all()
 				buf = buf[end + 2:]
+
+	def running(self):
+		return self.proc is not None and self.proc.poll() is None
+
+	def last_error(self):
+		self.log.seek(0)
+		lines = [l for l in self.log.read().decode(errors="replace").splitlines() if l.strip()]
+		return next((l for l in reversed(lines) if "ERROR" in l.upper()), lines[-1] if lines else "no output")
+
+	def stop(self):
+		if self.running():
+			self.proc.terminate()
+			try:
+				self.proc.wait(timeout=5)
+			except subprocess.TimeoutExpired:
+				self.proc.kill()
+		if self.log:
+			self.log.close()
+
+# Other nodes' camera pages to show as extra panels, from custom.conf, e.g. camhosts=("pinode-2:8000" "pinode-7:8000")
+def camera_hosts():
+	return shlex.split(pvar.arrconf.get("camhosts", "").strip().strip("()"))
+
+CAMERA_PAGE = """<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Cameras - %(host)s</title>
+<style>
+body{margin:0;background:#111;color:#ccc;font-family:sans-serif}
+header{padding:6px 10px;font-size:14px}
+#grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:6px;padding:6px}
+.tile{background:#000;border:1px solid #333;cursor:pointer}
+.tile.big{grid-column:1/-1}
+.tile p{margin:0;padding:4px 8px;font-size:13px;background:#222}
+.tile img{width:100%%;display:block;aspect-ratio:16/9;object-fit:contain}
+.tile .err{padding:20px;color:#e88;font-size:13px}
+</style></head><body>
+<header>Cameras - click a panel to enlarge or shrink it</header>
+<div id="grid"></div>
+<script>
+const hosts = [""].concat(%(hosts)s); // "" = this node
+const grid = document.getElementById("grid");
+function addTile(base, host, c) {
+	const d = document.createElement("div");
+	d.className = "tile";
+	d.innerHTML = "<p></p>";
+	d.querySelector("p").textContent = host + " - " + c.label + " (" + c.sensor + ") - " + c.mode;
+	if (c.ok) {
+		const img = document.createElement("img");
+		img.src = base + "/cam/" + c.id + ".mjpg";
+		d.appendChild(img);
+	} else {
+		const e = document.createElement("div");
+		e.className = "err";
+		e.textContent = c.mode;
+		d.appendChild(e);
+	}
+	d.onclick = () => d.classList.toggle("big");
+	grid.appendChild(d);
+}
+hosts.forEach(h => {
+	const base = h ? "http://" + h : "";
+	fetch(base + "/cameras.json").then(r => r.json())
+		.then(j => j.cameras.forEach(c => addTile(base, j.host, c)))
+		.catch(() => addTile("", h, {label: "no answer", sensor: "-", mode: "Camera page not running on " + h, ok: false}));
+});
+</script></body></html>"""
+
+def camera_web_stream(cams, ppfile, demo):
+	"""Stream every camera (Hailo demo where possible) to one web page, one panel per camera, until Ctrl+C."""
+	import json
+	import threading
+	from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+	streams = {c["id"]: CameraStream(c) for c in cams}
+	# The Hailo-8 normally serves one process, so the first camera gets the demo; if a later camera
+	# can't open the Hailo it is restarted without the demo and its panel says so.
+	for s in streams.values():
+		label = s.cam["label"]
+		print(f"Starting {label} ({s.cam['sensor']}) with {demo}...")
+		s.start(ppfile)
+		for _ in range(16): # Give it 4 s to start, or fail
+			if not s.running() or s.n:
+				break
+			time.sleep(0.25)
+		if s.n:
+			s.status = demo
+		else:
+			err = s.last_error() if not s.running() else "no frames"
+			s.stop()
+			print(f"{label}: {demo} did not start ({err}) - running without it")
+			s.start()
+			time.sleep(2)
+			s.status = "no detection - Hailo in use by another camera" if s.running() else f"failed: {s.last_error()}"
+	page = (CAMERA_PAGE % {"host": pvar.hstname, "hosts": json.dumps(camera_hosts())}).encode()
+
+	class Handler(BaseHTTPRequestHandler):
+		def log_message(self, *args): # Keep the menu screen quiet
+			pass
+		def send_body(self, ctype, body):
+			self.send_response(200)
+			self.send_header("Content-Type", ctype)
+			self.send_header("Content-Length", str(len(body)))
+			self.send_header("Access-Control-Allow-Origin", "*") # Lets another node's page list these cameras
+			self.end_headers()
+			self.wfile.write(body)
+		def do_GET(self):
+			if self.path == "/":
+				self.send_body("text/html", page)
+			elif self.path == "/cameras.json":
+				info = {"host": pvar.hstname, "cameras": [{"id": i, "label": s.cam["label"], "sensor": s.cam["sensor"],
+					"mode": s.status, "ok": s.running()} for i, s in streams.items()]}
+				self.send_body("application/json", json.dumps(info).encode())
+			elif self.path.startswith("/cam/") and self.path.endswith(".mjpg") and self.path[5:-5] in streams:
+				s = streams[self.path[5:-5]]
+				self.send_response(200)
+				self.send_header("Cache-Control", "no-cache")
+				self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+				self.end_headers()
+				seen = 0
+				try:
+					while s.running():
+						with s.cond:
+							s.cond.wait_for(lambda: s.n != seen, timeout=5)
+							frame, seen = s.frame, s.n
+						if frame is None:
+							continue
+						self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+							+ str(len(frame)).encode() + b"\r\n\r\n" + frame + b"\r\n")
+				except (BrokenPipeError, ConnectionResetError):
+					pass # Browser closed
+			else:
+				self.send_error(404)
 
 	# Open the port in the firewall for the local subnet while streaming (only if ufw is active)
 	added_rule = None
@@ -308,23 +425,26 @@ def hailo_web_stream(index, ppfile, title, rotation=()):
 		r = subprocess.run(["ufw", "allow"] + rule, capture_output=True, text=True)
 		if "Rule added" in r.stdout:
 			added_rule = rule
-	log = tempfile.TemporaryFile()
-	cmd = ["rpicam-vid", "-t", "0", "-n", "--camera", str(index)] + list(rotation) + ["--codec", "mjpeg", "-q", "80",
-		"--width", "1280", "--height", "720", "--framerate", "15", "--post-process-file", ppfile, "-o", "-"]
-	proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log)
 	server = None
 	try:
 		server = ThreadingHTTPServer(("", STREAM_PORT), Handler)
 		server.daemon_threads = True
-		threading.Thread(target=read_frames, args=(proc,), daemon=True).start()
 		threading.Thread(target=server.serve_forever, daemon=True).start()
+		for s in streams.values():
+			print(f"  {s.cam['label']}: {s.status if s.running() else 'not running'}")
 		ips = subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.split()
 		ip = next((a for a in ips if "." in a), pvar.hstname)
 		print(f"Streaming - open http://{ip}:{STREAM_PORT}/  (or http://{pvar.hstname}.local:{STREAM_PORT}/)")
 		print("Ctrl+C stops")
-		while proc.poll() is None:
+		reported = set()
+		while any(s.running() for s in streams.values()):
+			for i, s in streams.items():
+				if not s.running() and i not in reported:
+					reported.add(i)
+					s.status = f"stopped: {s.last_error()}"
+					print(f"{s.cam['label']} stopped - {s.last_error()}")
 			time.sleep(0.5)
-		print("Camera stopped unexpectedly:")
+		print("All cameras stopped")
 	except KeyboardInterrupt:
 		print("Stopped")
 	except OSError as e:
@@ -333,20 +453,11 @@ def hailo_web_stream(index, ppfile, title, rotation=()):
 		if server:
 			server.shutdown()
 			server.server_close()
-		if proc.poll() is None:
-			proc.terminate()
-			try:
-				proc.wait(timeout=5)
-			except subprocess.TimeoutExpired:
-				proc.kill()
-		if proc.returncode not in (0, -15, None) and proc.returncode != 143:
-			log.seek(0)
-			tail = log.read().decode(errors="replace").strip().splitlines()[-10:]
-			print("\n".join("  " + l for l in tail))
-		log.close()
+		for s in streams.values():
+			s.stop()
 		if added_rule:
 			subprocess.run(["ufw", "delete", "allow"] + added_rule, capture_output=True)
-	input("Hailo web stream stopped, press enter to continue")
+	input("Camera web stream stopped, press enter to continue")
 
 #---------------
 # CSI cameras
