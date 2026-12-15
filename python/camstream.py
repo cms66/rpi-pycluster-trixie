@@ -302,7 +302,8 @@ PAGE = """<!DOCTYPE html>
 <style>
 body{margin:0;background:#111;color:#ccc;font-family:sans-serif}
 header{padding:6px 10px;font-size:14px}
-#grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:6px;padding:6px}
+#grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:6px}
+@media (max-width:700px){#grid{grid-template-columns:1fr}} /* Phones: one column */
 .tile{background:#000;border:1px solid #333;cursor:zoom-in}
 .tile p{margin:0;padding:4px 8px;font-size:13px;background:#222}
 .tile img{width:100%%;display:block;aspect-ratio:16/9;object-fit:contain}
