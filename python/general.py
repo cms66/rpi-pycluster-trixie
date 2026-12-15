@@ -1,6 +1,7 @@
 # Python generic functions
 
 import os
+import subprocess
 import python.variables as pvar
 from python.utils import repo_dir
 import python.hardware as phdw
@@ -92,9 +93,15 @@ def setup_opencv():
 		if check_file("/etc/fstab", "/usr/local") == "NOTEXT":
 			with open("/etc/fstab","a+") as f:
 				f.write("pinode-1:/usr/local /usr/local    nfs4 rw,relatime,rsize=32768,wsize=32768,namlen=255,hard,proto=tcp,timeo=600,retrans=2,sec=sys,local_lock=none 0 0\n")
-		#os.system("apt-get -y install " + strdep)
-		#os.system("ldconfig")
-		input("OpenCV client install done - press enter to continue")
+		# OpenCV in the shared /usr/local was built against these libraries, so every client needs them too
+		os.system("apt-get -y install " + strdep)
+		os.system("ldconfig")
+		res = subprocess.run(["python3", "-c", "import cv2; print(cv2.__version__)"], capture_output=True, text=True)
+		if res.returncode == 0:
+			input(f"OpenCV client install done - cv2 {res.stdout.strip()} loads, press enter to continue")
+		else:
+			err = (res.stderr.strip().splitlines() or ["unknown error"])[-1]
+			input(f"OpenCV client install done, but cv2 does not load - {err}. Is /usr/local mounted from pinode-1? Press enter to continue")
 	else:
 		input("Invalid entry - press enter to continue")	
 

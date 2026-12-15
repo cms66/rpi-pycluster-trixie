@@ -266,6 +266,12 @@ def main():
 	args = ap.parse_args()
 	host = os.uname().nodename
 	cams = json.loads(args.cams)
+	try: # Check before starting cameras, so a broken OpenCV install is reported clearly
+		import cv2
+		import numpy
+	except ImportError as e:
+		print(f"OpenCV (cv2) does not load - {e}. Run OpenCV > c (Client) from the main menu.", flush=True)
+		return
 	# Ctrl+C or the menu stopping us: finish cleanly so the cameras and Hailo are released
 	signal.signal(signal.SIGTERM, stop_signal)
 

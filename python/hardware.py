@@ -270,6 +270,12 @@ def camera_web_stream():
 	if missing:
 		input(f"Missing Python modules: {', '.join(missing)} - run Camera - CSI (picamera2) or install them, press enter to continue")
 		return
+	# cv2 can be found but fail to load (shared OpenCV build missing libraries on this node)
+	res = subprocess.run(["python3", "-c", "import cv2"], capture_output=True, text=True)
+	if res.returncode != 0:
+		err = (res.stderr.strip().splitlines() or ["unknown error"])[-1]
+		input(f"OpenCV (cv2) does not load - {err}\nRun OpenCV > c (Client) from the main menu to install its libraries, press enter to continue")
+		return
 	cams = hailo_cameras()
 	if not cams:
 		input("No cameras detected - check Hardware > Camera - CSI, press enter to continue")
