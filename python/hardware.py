@@ -169,11 +169,12 @@ DT_SYMBOLS = "/proc/device-tree/__symbols__"
 STREAM_PORT = 8000
 CAM_PORTS = ("0", "1") # CAM/DISP0 and CAM/DISP1 connectors
 
-def camera_port_settings(port):
-	"""Name and rotation for the camera on CAM/DISP<port>, from this node's custom.conf, e.g.
-	camport0=("Front" 180)  - name shown on the web page, rotation 0 or 180 (180 = mounted upside down).
-	Default: no name, no rotation."""
-	vals = shlex.split(pvar.arrconf.get(f"camport{port}", "").strip().strip("()"))
+def camera_settings(key):
+	"""Name and rotation from this node's custom.conf, e.g. camport0=("Front" 180):
+	name shown on the web page, rotation 0 or 180 (180 = mounted upside down). Default: no name, no rotation.
+	Keys: camport0 / camport1 for the Pi 5 / CM5 connectors CAM/DISP0 / CAM/DISP1,
+	camera0, camera1... (camera number) for other boards, e.g. a Pi 4's single camera connector."""
+	vals = shlex.split(pvar.arrconf.get(key, "").strip().strip("()"))
 	name = vals[0] if vals else ""
 	rotation = 180 if len(vals) > 1 and vals[1].strip() == "180" else 0
 	return name, rotation
@@ -201,14 +202,16 @@ def hailo_cameras():
 	for port in CAM_PORTS:
 		found = camera_on_port(port, cams)
 		if found:
-			name, rotation = camera_port_settings(port)
+			name, rotation = camera_settings(f"camport{port}")
 			path = next(p for i, _, p in cams if i == found[0])
 			out.append({"id": f"port{port}", "label": f"{name} (CAM/DISP{port})" if name else f"CAM/DISP{port}",
 				"index": found[0], "sensor": found[1], "path": path, "rotation": rotation})
 			used.add(found[0])
-	for i, sensor, path in cams: # Anything not matched to a connector (e.g. USB camera)
+	for i, sensor, path in cams: # Not on a Pi 5 / CM5 connector (e.g. Pi 4 camera, USB camera): use the camera number
 		if i not in used:
-			out.append({"id": f"cam{i}", "label": f"Camera {i}", "index": i, "sensor": sensor, "path": path, "rotation": 0})
+			name, rotation = camera_settings(f"camera{i}")
+			out.append({"id": f"cam{i}", "label": f"{name} (camera {i})" if name else f"Camera {i}", "index": i,
+				"sensor": sensor, "path": path, "rotation": rotation})
 	return out
 
 def hailo_camera_demo():
@@ -255,16 +258,23 @@ def hailo_camera_demo():
 		pass
 	input("Hailo camera demo stopped, press enter to continue")
 
-# Other nodes' camera pages to show as extra panels, from custom.conf, e.g. camhosts=("pinode-2:8000" "pinode-7:8000")
+# Other nodes whose cameras this node includes on its page (and runs through its Hailo, if fitted),
+# from custom.conf, e.g. camhosts=("pinode-5:8000" "pinode-7:8000"). Put it on the hub node only.
 def camera_hosts():
 	return shlex.split(pvar.arrconf.get("camhosts", "").strip().strip("()"))
 
 def camera_web_stream():
-	"""Stream every camera on this node to one web page (python/camstream.py), with Hailo object
-	detection on all of them when a Hailo is fitted. Runs until Ctrl+C."""
+	"""Stream every camera on this node, plus the cameras of the nodes in camhosts=, to one web page
+	(python/camstream.py). With a Hailo fitted, object detection runs here on all of them. Runs until Ctrl+C."""
 	import importlib.util
 	import json
-	missing = [m for m in ("picamera2", "cv2", "numpy") if importlib.util.find_spec(m) is None]
+	cams = hailo_cameras() if subprocess.run(["which", "rpicam-hello"], capture_output=True).returncode == 0 else []
+	hosts = camera_hosts()
+	if not cams and not hosts:
+		input("No cameras detected and no camhosts= in custom.conf - check Hardware > Camera - CSI, press enter to continue")
+		return
+	needed = ("picamera2", "cv2", "numpy") if cams else ("cv2", "numpy") # A hub with no camera doesn't need picamera2
+	missing = [m for m in needed if importlib.util.find_spec(m) is None]
 	if os.path.exists("/dev/hailo0") and importlib.util.find_spec("hailo_platform") is None:
 		missing.append("hailo_platform (python3-hailort, part of hailo-all)")
 	if missing:
@@ -275,10 +285,6 @@ def camera_web_stream():
 	if res.returncode != 0:
 		err = (res.stderr.strip().splitlines() or ["unknown error"])[-1]
 		input(f"OpenCV (cv2) does not load - {err}\nRun OpenCV > c (Client) from the main menu to install its libraries, press enter to continue")
-		return
-	cams = hailo_cameras()
-	if not cams:
-		input("No cameras detected - check Hardware > Camera - CSI, press enter to continue")
 		return
 	# Open the port in the firewall for the local subnet while streaming (only if ufw is active)
 	added_rule = None
@@ -291,9 +297,10 @@ def camera_web_stream():
 			added_rule = rule
 	ips = subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.split()
 	ip = next((a for a in ips if "." in a), pvar.hstname)
-	print(f"Starting {len(cams)} camera(s) - then open http://{ip}:{STREAM_PORT}/  (or http://{pvar.hstname}.local:{STREAM_PORT}/)")
+	print(f"Starting {len(cams)} local camera(s)" + (f" and cameras from {', '.join(hosts)}" if hosts else "")
+		+ f" - then open http://{ip}:{STREAM_PORT}/  (or http://{pvar.hstname}.local:{STREAM_PORT}/)")
 	script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "camstream.py")
-	cmd = ["python3", script, "--cams", json.dumps(cams), "--port", str(STREAM_PORT), "--hosts", ",".join(camera_hosts())]
+	cmd = ["python3", script, "--cams", json.dumps(cams), "--port", str(STREAM_PORT), "--hosts", ",".join(hosts)]
 	env = dict(os.environ, LIBCAMERA_LOG_LEVELS="*:ERROR") # Hide libcamera's start-up messages
 	proc = subprocess.Popen(cmd, cwd="/tmp", env=env) # cwd /tmp: HailoRT writes hailort.log in the current folder
 	try:
