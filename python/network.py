@@ -5,6 +5,8 @@ import os
 import subprocess
 import python.variables as pvar
 import python.general as pgen
+import python.hostsync as phst
+from python.utils import confirm, repo_dir
 
 def create_user_ssh_keys():
 	# Create keys for user
@@ -97,3 +99,74 @@ def add_nfs_remote():
 		input(f"{remnode}:{nfsdir} mounted on {nfsdir} - press enter to continue")
 	else:
 		input(f"Mount failed - on {remnode} check 'sudo exportfs -v' lists {nfsdir} - press enter to continue")
+
+#---------------
+# Hosts - one master hosts.txt on the shared data folder, rebuilt into /etc/hosts on each node
+#---------------
+def master_hosts():
+	return os.path.join(pvar.arrconf.get("defdatadir", "/data/current").strip(), "hosts.txt")
+
+def edit_master_hosts():
+	"""Edit the master hosts.txt (created from this node's /boot/firmware/hosts.txt the first time),
+	check it, then offer to update every node."""
+	master = master_hosts()
+	if not os.path.isfile(master):
+		src = phst.BOOT_COPY
+		if os.path.isfile(src) and confirm(f"{master} doesn't exist yet - create it from this node's {src}?"):
+			with open(src) as fin, open(master, "w") as fout:
+				fout.write(fin.read())
+		elif not confirm(f"Create an empty {master}?"):
+			return
+		else:
+			with open(master, "w") as fout:
+				fout.write("# Cluster nodes, one per line: IP name name.local\n# 192.168.0.1   pinode-1  pinode-1.local\n")
+		os.chown(master, pvar.usrid, pvar.usrid)
+	os.system(f"nano {master}")
+	entries, problems = phst.read_master(master)
+	print(f"{master}: {len(entries)} node(s)")
+	for p in problems:
+		print(f"  {p}")
+	if entries and confirm("Update /etc/hosts on all nodes now?"):
+		update_hosts_all()
+	else:
+		input("Press enter to continue")
+
+def update_hosts_node():
+	"""Rebuild this node's /etc/hosts (and /boot/firmware/hosts.txt) from the master."""
+	ok, msg = phst.sync(master_hosts())
+	print(msg)
+	input("Press enter to continue")
+
+def update_hosts_all():
+	"""Rebuild /etc/hosts on this node, then on every node in the master, over SSH."""
+	master = master_hosts()
+	if not os.path.isfile(master):
+		input(f"{master} not found - use Hosts - Edit master first, press enter to continue")
+		return
+	ok, msg = phst.sync(master) # This node first, so the others are found by their new addresses
+	print(msg)
+	script = str(repo_dir() / "python" / "hostsync.py") # Same path on every node (shared folder)
+	entries, _ = phst.read_master(master)
+	nodes = list(dict.fromkeys(names[0] for _, names, _ in entries if names[0] != pvar.hstname)) # Each node once
+	failed = []
+	for node in nodes:
+		cmd = ["sudo", "-u", pvar.usrname, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+			"-o", "StrictHostKeyChecking=accept-new", node, "sudo", "-n", "python3", script, master]
+		try:
+			r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+		except subprocess.TimeoutExpired:
+			r = None
+		if r is not None and r.returncode == 0:
+			print(r.stdout.rstrip())
+			continue
+		if r is None:
+			why = "timed out"
+		elif r.returncode == 255:
+			why = "not reachable over SSH (off, or no SSH key - Network > SSH - Copy user key to host)"
+		else:
+			why = ((r.stdout + r.stderr).strip().splitlines() or ["failed"])[-1]
+		print(f"{node}: NOT updated - {why}")
+		failed.append(node)
+	print(f"Done: {len(nodes) + 1 - len(failed)} of {len(nodes) + 1} node(s) updated" +
+		(f", not updated: {', '.join(failed)} - run Hosts - Update this node there later" if failed else ""))
+	input("Press enter to continue")
